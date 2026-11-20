@@ -1,10 +1,12 @@
 pub mod block_interpreter;
 pub mod coordinator;
+mod coordinator_intercept;
 mod coordinator_loop;
 mod coordinator_telemetry;
 pub mod rust_codegen;
 mod rust_compiler;
 pub mod rust_script_runner;
+mod scoped_input_sink;
 pub mod timing;
 mod worker_supervisor;
 

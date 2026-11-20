@@ -68,6 +68,9 @@ pub enum IpcResponse {
     Error { message: String },
 }
 
+/// Maximum trailing line-terminator bytes (`\r\n`) plus one overflow sentinel byte.
+const MAX_IPC_LINE_OVERHEAD_BYTES: u64 = 3;
+
 /// Serializes and writes one newline-delimited JSON frame with strict size enforcement.
 pub fn write_ipc_message<WriterType, MessageType>(
     writer: &mut WriterType,
@@ -100,13 +103,22 @@ where
     ReaderType: BufRead,
     MessageType: DeserializeOwned,
 {
-    let max_read_bytes = (MAX_IPC_LINE_BYTES as u64).saturating_add(1);
+    let max_read_bytes = (MAX_IPC_LINE_BYTES as u64).saturating_add(MAX_IPC_LINE_OVERHEAD_BYTES);
     let mut line_buffer = Vec::new();
     let bytes_read = reader
         .take(max_read_bytes)
         .read_until(b'\n', &mut line_buffer)?;
     if bytes_read == 0 {
         return Ok(None);
+    }
+    let did_strip_newline = if line_buffer.last() == Some(&b'\n') {
+        line_buffer.pop();
+        true
+    } else {
+        false
+    };
+    if did_strip_newline && line_buffer.last() == Some(&b'\r') {
+        line_buffer.pop();
     }
     if line_buffer.len() > MAX_IPC_LINE_BYTES {
         return Err(ScriptError::PayloadTooLarge {
@@ -143,9 +155,45 @@ mod tests {
     }
 
     #[test]
-    fn ipc_rejects_oversized_payload_lines() {
+    fn ipc_accepts_exact_max_line_bytes_payload_with_lf_and_crlf() -> ScriptResult<()> {
+        let empty_envelope_bytes = serde_json::to_vec(&IpcRequest::LogInfo {
+            message: String::new(),
+        })?
+        .len();
+        let exact_message_bytes = MAX_IPC_LINE_BYTES.saturating_sub(empty_envelope_bytes);
+        let exact_limit_request = IpcRequest::LogInfo {
+            message: "a".repeat(exact_message_bytes),
+        };
+        let serialized_exact = serde_json::to_vec(&exact_limit_request)?;
+        assert_eq!(serialized_exact.len(), MAX_IPC_LINE_BYTES);
+
+        let mut wire_bytes = Vec::new();
+        write_ipc_message(&mut wire_bytes, &exact_limit_request)?;
+        assert_eq!(wire_bytes.len(), MAX_IPC_LINE_BYTES + 1);
+
+        let mut lf_cursor = Cursor::new(wire_bytes);
+        let decoded_lf: Option<IpcRequest> = read_ipc_message(&mut lf_cursor)?;
+        assert_eq!(decoded_lf, Some(exact_limit_request.clone()));
+
+        let mut crlf_wire_bytes = serialized_exact;
+        crlf_wire_bytes.extend_from_slice(b"\r\n");
+        let mut crlf_cursor = Cursor::new(crlf_wire_bytes);
+        let decoded_crlf: Option<IpcRequest> = read_ipc_message(&mut crlf_cursor)?;
+        assert_eq!(decoded_crlf, Some(exact_limit_request));
+        Ok(())
+    }
+
+    #[test]
+    fn ipc_rejects_oversized_payload_lines() -> ScriptResult<()> {
+        let empty_envelope_bytes = serde_json::to_vec(&IpcRequest::LogInfo {
+            message: String::new(),
+        })?
+        .len();
+        let one_byte_over_count = MAX_IPC_LINE_BYTES
+            .saturating_sub(empty_envelope_bytes)
+            .saturating_add(1);
         let oversized_message = IpcRequest::LogInfo {
-            message: "x".repeat(MAX_IPC_LINE_BYTES + 128),
+            message: "x".repeat(one_byte_over_count),
         };
         let mut wire_bytes = Vec::new();
         let write_result = write_ipc_message(&mut wire_bytes, &oversized_message);
@@ -154,13 +202,15 @@ mod tests {
             Err(ScriptError::PayloadTooLarge { .. })
         ));
 
-        let mut raw_oversized = vec![b'a'; MAX_IPC_LINE_BYTES + 16];
-        raw_oversized.push(b'\n');
-        let mut cursor = Cursor::new(raw_oversized);
+        let mut raw_one_over = serde_json::to_vec(&oversized_message)?;
+        assert_eq!(raw_one_over.len(), MAX_IPC_LINE_BYTES + 1);
+        raw_one_over.push(b'\n');
+        let mut cursor = Cursor::new(raw_one_over);
         let read_result: ScriptResult<Option<IpcRequest>> = read_ipc_message(&mut cursor);
         assert!(matches!(
             read_result,
             Err(ScriptError::PayloadTooLarge { .. })
         ));
+        Ok(())
     }
 }

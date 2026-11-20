@@ -255,9 +255,18 @@ fn on_input_pressed_fires_once_per_rising_edge_and_break_loop_exits_repeat() -> 
 
     let mock_sink = Arc::new(MockInputSink::default());
     let mock_physical = Arc::new(MockPhysicalInput::default());
+    // Already held at startup: must NOT fire until released and pressed again (rising edge).
     mock_physical.is_space_held.store(true, Ordering::SeqCst);
+    let driver_physical = Arc::clone(&mock_physical);
     let abort_flag = AtomicBool::new(false);
     let mut hooks = BlockExecutionHooks::default();
+
+    let driver_thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        driver_physical.is_space_held.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(15));
+        driver_physical.is_space_held.store(true, Ordering::SeqCst);
+    });
 
     let stop_reason = execute_visual_program(
         &program,
@@ -266,6 +275,7 @@ fn on_input_pressed_fires_once_per_rising_edge_and_break_loop_exits_repeat() -> 
         &abort_flag,
         &mut hooks,
     )?;
+    let _ = driver_thread.join();
     assert_eq!(stop_reason, ProgramStopReason::StoppedByBlock);
 
     let events = mock_sink.snapshot_events();
@@ -708,6 +718,69 @@ fn run_custom_block_executes_nested_tiles_and_guards_cycles_and_depth() -> Resul
     assert_eq!(
         cycle_sink.snapshot_events(),
         vec![RecordedEvent::ReleaseAll]
+    );
+    Ok(())
+}
+
+#[test]
+fn on_input_toggle_ignores_preheld_startup_and_latches_toggle_off_mid_wait() -> Result<(), String> {
+    let mut program = VisualProgram::new(TriggerBlock::OnInputToggle {
+        trigger_input: InputTrigger::Key(KeyCode::Space),
+        additional_held_inputs: Vec::new(),
+    });
+    program.append_root_block(StatementKind::WaitFixed { delay_ms: 2_000 });
+    program.append_root_block(StatementKind::MouseClick {
+        mouse_button: MouseButton::Left,
+        hold_duration_ms: 1,
+    });
+
+    let mock_sink = Arc::new(MockInputSink::default());
+    let mock_physical = Arc::new(MockPhysicalInput::default());
+    // Space starts already held: must NOT spuriously toggle ON at startup.
+    mock_physical.is_space_held.store(true, Ordering::SeqCst);
+    let abort_flag = Arc::new(AtomicBool::new(false));
+    let worker_sink = Arc::clone(&mock_sink);
+    let worker_physical = Arc::clone(&mock_physical);
+    let worker_abort = Arc::clone(&abort_flag);
+
+    let worker_handle = std::thread::spawn(move || {
+        let mut hooks = BlockExecutionHooks::default();
+        execute_visual_program(
+            &program,
+            worker_sink,
+            worker_physical,
+            &worker_abort,
+            &mut hooks,
+        )
+    });
+
+    std::thread::sleep(Duration::from_millis(25));
+    assert!(mock_sink.snapshot_events().is_empty());
+
+    // Release and press Space to toggle ON, entering the 2000 ms WaitFixed.
+    mock_physical.is_space_held.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(15));
+    mock_physical.is_space_held.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(20));
+
+    // Release and tap Space again mid-wait to toggle OFF cleanly.
+    mock_physical.is_space_held.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(15));
+    mock_physical.is_space_held.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(25));
+    mock_physical.is_space_held.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(20));
+
+    abort_flag.store(true, Ordering::SeqCst);
+    let stop_reason = match worker_handle.join() {
+        Ok(result) => result?,
+        Err(_) => return Err("toggle test thread panicked".to_string()),
+    };
+    assert_eq!(stop_reason, ProgramStopReason::Aborted);
+    let events = mock_sink.snapshot_events();
+    assert!(
+        !events.contains(&RecordedEvent::MouseDown(MouseButton::Left)),
+        "toggle-OFF tap mid-wait must cancel the body before MouseClick runs"
     );
     Ok(())
 }

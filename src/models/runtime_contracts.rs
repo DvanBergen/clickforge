@@ -110,6 +110,16 @@ impl TriggerInterceptSpec {
 pub trait TriggerInterceptControl: Send + Sync {
     fn set_intercept(&self, spec: Option<TriggerInterceptSpec>) -> Result<(), InputError>;
     fn is_intercept_active(&self) -> bool;
+
+    /// Returns the currently active hardware interception spec when tracked by the implementation.
+    fn active_intercept(&self) -> Option<TriggerInterceptSpec> {
+        None
+    }
+
+    /// Consumes and returns any asynchronous grab error reported since the last check.
+    fn take_last_error(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Fallback no-op interceptor used in headless tests or when `/dev/input` is unavailable.

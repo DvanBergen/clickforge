@@ -10,13 +10,17 @@ use crate::ui::block_palette::{
     matches_search_query,
 };
 use crate::ui::theme::{
-    BORDER_STRONG, CATEGORY_CUSTOM, CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, STATUS_DANGER_INK,
-    STATUS_DANGER_SOLID, SURFACE_ELEVATED, TEXT_MUTED, TEXT_PRIMARY, build_styled_button,
-    custom_block_visual_colors, font_family_mono_bold, font_family_semibold, rich_mono,
-    rich_semibold, truncate_display_text,
+    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, CATEGORY_CUSTOM, CORNER_RADIUS_SM_PX,
+    FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, STATUS_DANGER_SOLID, SURFACE_ELEVATED, TEXT_MUTED,
+    TEXT_PRIMARY, build_styled_button, custom_block_visual_colors, font_family_mono_bold,
+    font_family_semibold, rich_mono, rich_semibold, truncate_display_text,
 };
 
 const NEW_TILE_BUTTON_HEIGHT_PX: f32 = 28.0;
+const ACTION_ROW_GAP_PX: f32 = 4.0;
+const FULL_NEW_TILE_LABEL_MIN_WIDTH_PX: f32 = 242.0;
+const SIDE_BY_SIDE_ACTIONS_MIN_WIDTH_PX: f32 = 172.0;
+const EMPTY_STATE_STARTER_BUTTON_HEIGHT_PX: f32 = 26.0;
 const TILE_ACTION_BUTTON_SIZE_PX: f32 = 18.0;
 const TILE_ACTION_BUTTON_GAP_PX: f32 = 3.0;
 const TILE_ACTION_RIGHT_INSET_PX: f32 = 13.0;
@@ -57,9 +61,84 @@ pub(super) fn render_custom_tiles_section(
     ui.add_space(4.0);
 
     let can_create_tile = custom_blocks.len() < MAX_CUSTOM_BLOCKS;
+    render_custom_tile_header_actions(ui, can_create_tile, emitted_actions);
+    ui.add_space(6.0);
+
+    if matching_tiles.is_empty() {
+        render_custom_tiles_empty_state(ui, custom_blocks.is_empty(), emitted_actions);
+        return true;
+    }
+
+    for custom_tile in matching_tiles {
+        render_palette_custom_tile_block(ui, custom_tile, drag_state, emitted_actions);
+    }
+    ui.add_space(8.0);
+    true
+}
+
+fn render_custom_tile_header_actions(
+    ui: &mut Ui,
+    can_create_tile: bool,
+    emitted_actions: &mut Vec<PaletteAction>,
+) {
+    let available_width_px = ui.available_width().max(120.0);
+    let new_tile_label = if available_width_px >= FULL_NEW_TILE_LABEL_MIN_WIDTH_PX {
+        "+ New Custom Tile"
+    } else {
+        "+ New Tile"
+    };
+
+    if available_width_px >= SIDE_BY_SIDE_ACTIONS_MIN_WIDTH_PX {
+        let new_tile_width_px = ((available_width_px - ACTION_ROW_GAP_PX) * 0.47).floor();
+        let starter_width_px =
+            (available_width_px - ACTION_ROW_GAP_PX - new_tile_width_px).max(76.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ACTION_ROW_GAP_PX;
+            render_new_custom_tile_button(
+                ui,
+                new_tile_label,
+                new_tile_width_px,
+                can_create_tile,
+                emitted_actions,
+            );
+            render_starter_tiles_button(
+                ui,
+                starter_width_px,
+                NEW_TILE_BUTTON_HEIGHT_PX,
+                false,
+                emitted_actions,
+            );
+        });
+        return;
+    }
+
+    render_new_custom_tile_button(
+        ui,
+        "+ New Custom Tile",
+        available_width_px,
+        can_create_tile,
+        emitted_actions,
+    );
+    ui.add_space(4.0);
+    render_starter_tiles_button(
+        ui,
+        available_width_px,
+        NEW_TILE_BUTTON_HEIGHT_PX,
+        false,
+        emitted_actions,
+    );
+}
+
+fn render_new_custom_tile_button(
+    ui: &mut Ui,
+    button_label: &str,
+    width_px: f32,
+    can_create_tile: bool,
+    emitted_actions: &mut Vec<PaletteAction>,
+) {
     let new_tile_button = build_styled_button(
         rich_semibold(
-            "+ New Custom Tile",
+            button_label,
             FONT_SIZE_SMALL_PX,
             if can_create_tile {
                 TEXT_PRIMARY
@@ -70,7 +149,7 @@ pub(super) fn render_custom_tiles_section(
         SURFACE_ELEVATED,
         BORDER_STRONG,
         CORNER_RADIUS_SM_PX,
-        vec2(ui.available_width(), NEW_TILE_BUTTON_HEIGHT_PX),
+        vec2(width_px, NEW_TILE_BUTTON_HEIGHT_PX),
     );
     let button_response = ui.add_enabled(can_create_tile, new_tile_button);
     if button_response.clicked() {
@@ -83,28 +162,62 @@ pub(super) fn render_custom_tiles_section(
     } else {
         button_response.on_hover_text("Create a reusable custom tile made of multiple block steps");
     }
-    ui.add_space(6.0);
+}
 
-    if matching_tiles.is_empty() {
-        let empty_hint = if custom_blocks.is_empty() {
-            "No custom tiles yet. Build one above or right-click any block on the canvas."
-        } else {
-            "No custom tiles match the current filter."
-        };
-        ui.label(
-            RichText::new(empty_hint)
-                .size(FONT_SIZE_SMALL_PX)
-                .color(TEXT_MUTED),
-        );
-        ui.add_space(8.0);
-        return true;
+fn render_starter_tiles_button(
+    ui: &mut Ui,
+    width_px: f32,
+    height_px: f32,
+    is_accent_emphasis: bool,
+    emitted_actions: &mut Vec<PaletteAction>,
+) {
+    let (fill_color, border_color, text_color) = if is_accent_emphasis {
+        (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY)
+    } else {
+        (SURFACE_ELEVATED, BORDER_STRONG, TEXT_PRIMARY)
+    };
+    let starter_button = build_styled_button(
+        rich_semibold("Starter Tiles...", FONT_SIZE_SMALL_PX, text_color),
+        fill_color,
+        border_color,
+        CORNER_RADIUS_SM_PX,
+        vec2(width_px, height_px),
+    );
+    if ui
+        .add(starter_button)
+        .on_hover_text("Browse pre-built starter custom tiles and add them to My Blocks")
+        .clicked()
+    {
+        emitted_actions.push(PaletteAction::OpenStarterTilesBrowser);
     }
+}
 
-    for custom_tile in matching_tiles {
-        render_palette_custom_tile_block(ui, custom_tile, drag_state, emitted_actions);
+fn render_custom_tiles_empty_state(
+    ui: &mut Ui,
+    has_no_saved_tiles: bool,
+    emitted_actions: &mut Vec<PaletteAction>,
+) {
+    let empty_hint = if has_no_saved_tiles {
+        "No custom tiles yet. Build one above, pick a starter tile, or right-click any block on the canvas."
+    } else {
+        "No custom tiles match the current filter."
+    };
+    ui.label(
+        RichText::new(empty_hint)
+            .size(FONT_SIZE_SMALL_PX)
+            .color(TEXT_MUTED),
+    );
+    if has_no_saved_tiles {
+        ui.add_space(6.0);
+        render_starter_tiles_button(
+            ui,
+            ui.available_width().max(120.0),
+            EMPTY_STATE_STARTER_BUTTON_HEIGHT_PX,
+            true,
+            emitted_actions,
+        );
     }
     ui.add_space(8.0);
-    true
 }
 
 fn render_palette_custom_tile_block(

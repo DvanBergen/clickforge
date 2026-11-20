@@ -1,26 +1,67 @@
+mod expressions;
 mod plan;
 
-use clickforge_sdk::InputTrigger;
-
+use crate::engine::rust_codegen::expressions::{
+    emit_gaussian_wait_lines, format_chord_pressed_expr, format_condition_expr, format_f64_literal,
+    format_input_pressed_expr, indent_prefix, sanitize_single_line_comment,
+};
 use crate::engine::rust_codegen::plan::{
     CustomCodegenPlan, ProgramFeatureFlags, ResolvedCustomTile, inspect_program_features,
     slice_contains_wait_action, slice_ends_with_terminator,
 };
 use crate::models::{
-    ComparisonOperator, ConditionExpr, CustomBlockDefinition, ScriptDocument, StatementBlock,
-    StatementKind, TriggerBlock, VisualProgram,
+    CustomBlockDefinition, ScriptDocument, StatementBlock, StatementKind, TriggerBlock,
+    VisualProgram,
 };
 
 const IDLE_POLL_DELAY_MS: u64 = 4;
 const HOLD_POLL_DELAY_MS: u64 = 2;
 const ANTI_SPIN_YIELD_DELAY_MS: u64 = 1;
-const INDENT_WIDTH_SPACES: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VariableBindingMode {
     Owned,
     MutRef,
     SharedRef,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlFlowContext {
+    TriggerWhileHeld,
+    TriggerOnToggle,
+    TriggerOnPressed,
+    TriggerLoopWhileActive,
+    InnerLoopInRunScript,
+    CustomTileRoot { returns_tile_flow: bool },
+    InnerLoopInCustomTile { returns_tile_flow: bool },
+}
+
+impl ControlFlowContext {
+    fn into_inner_loop(self) -> Self {
+        match self {
+            Self::TriggerWhileHeld
+            | Self::TriggerOnToggle
+            | Self::TriggerOnPressed
+            | Self::TriggerLoopWhileActive
+            | Self::InnerLoopInRunScript => Self::InnerLoopInRunScript,
+            Self::CustomTileRoot { returns_tile_flow }
+            | Self::InnerLoopInCustomTile { returns_tile_flow } => {
+                Self::InnerLoopInCustomTile { returns_tile_flow }
+            }
+        }
+    }
+
+    fn stop_return_statement(self) -> &'static str {
+        match self {
+            Self::CustomTileRoot {
+                returns_tile_flow: true,
+            }
+            | Self::InnerLoopInCustomTile {
+                returns_tile_flow: true,
+            } => "return Ok(TileFlow::StopScript);",
+            _ => "return Ok(());",
+        }
+    }
 }
 
 /// Translates any Visual Block script into compiling native Rust using `clickforge_sdk`.
@@ -64,6 +105,17 @@ pub fn generate_rust_source_with_custom_blocks(
     output_lines.push("    Ok(())".to_string());
     output_lines.push("}".to_string());
 
+    if custom_plan.uses_tile_flow {
+        output_lines.push(String::new());
+        output_lines.push("#[derive(Clone, Copy, PartialEq, Eq)]".to_string());
+        output_lines.push("#[allow(dead_code)]".to_string());
+        output_lines.push("enum TileFlow {".to_string());
+        output_lines.push("    Continue,".to_string());
+        output_lines.push("    BreakLoop,".to_string());
+        output_lines.push("    StopScript,".to_string());
+        output_lines.push("}".to_string());
+    }
+
     for resolved_tile in &custom_plan.ordered_tiles {
         output_lines.push(String::new());
         emit_custom_tile_helper(resolved_tile, &custom_plan, &mut output_lines);
@@ -90,13 +142,19 @@ fn emit_custom_tile_helper(
     } else {
         ("", VariableBindingMode::Owned)
     };
+    let returns_tile_flow = custom_plan.uses_tile_flow;
+    let return_type_name = if returns_tile_flow {
+        "ScriptResult<TileFlow>"
+    } else {
+        "ScriptResult<()>"
+    };
 
     output_lines.push(format!(
         "// Custom tile: {}",
         sanitize_single_line_comment(&resolved_tile.definition.name)
     ));
     output_lines.push(format!(
-        "fn {}(script_context: &mut ScriptContext{parameter_suffix}) -> ScriptResult<()> {{",
+        "fn {}(script_context: &mut ScriptContext{parameter_suffix}) -> {return_type_name} {{",
         resolved_tile.function_name
     ));
     emit_statement_slice(
@@ -104,10 +162,16 @@ fn emit_custom_tile_helper(
         1,
         custom_plan,
         binding_mode,
+        ControlFlowContext::CustomTileRoot { returns_tile_flow },
         output_lines,
     );
     if !slice_ends_with_terminator(&resolved_tile.definition.statements) {
-        output_lines.push("    Ok(())".to_string());
+        let trailing_return = if returns_tile_flow {
+            "    Ok(TileFlow::Continue)"
+        } else {
+            "    Ok(())"
+        };
+        output_lines.push(trailing_return.to_string());
     }
     output_lines.push("}".to_string());
 }
@@ -157,9 +221,10 @@ fn emit_trigger_body(
                 3,
                 custom_plan,
                 VariableBindingMode::Owned,
+                ControlFlowContext::TriggerWhileHeld,
                 output_lines,
             );
-            if !body_has_wait {
+            if !body_has_wait && !slice_ends_with_terminator(&program.statements) {
                 output_lines.push(format!(
                     "{}script_context.wait_fixed_ms({ANTI_SPIN_YIELD_DELAY_MS})?;",
                     indent_prefix(3)
@@ -178,7 +243,7 @@ fn emit_trigger_body(
         } => {
             let input_expr = format_chord_pressed_expr(*trigger_input, additional_held_inputs);
             output_lines.push("    let mut is_toggle_active = false;".to_string());
-            output_lines.push("    let mut was_trigger_pressed = false;".to_string());
+            output_lines.push(format!("    let mut was_trigger_pressed = {input_expr};"));
             output_lines.push("    while !script_context.should_stop() {".to_string());
             output_lines.push(format!("        let is_trigger_pressed = {input_expr};"));
             output_lines
@@ -192,9 +257,10 @@ fn emit_trigger_body(
                 3,
                 custom_plan,
                 VariableBindingMode::Owned,
+                ControlFlowContext::TriggerOnToggle,
                 output_lines,
             );
-            if !body_has_wait {
+            if !body_has_wait && !slice_ends_with_terminator(&program.statements) {
                 output_lines.push(format!(
                     "{}script_context.wait_fixed_ms({ANTI_SPIN_YIELD_DELAY_MS})?;",
                     indent_prefix(3)
@@ -212,7 +278,7 @@ fn emit_trigger_body(
             additional_held_inputs,
         } => {
             let input_expr = format_chord_pressed_expr(*trigger_input, additional_held_inputs);
-            output_lines.push("    let mut was_trigger_pressed = false;".to_string());
+            output_lines.push(format!("    let mut was_trigger_pressed = {input_expr};"));
             output_lines.push("    while !script_context.should_stop() {".to_string());
             output_lines.push(format!("        let is_trigger_pressed = {input_expr};"));
             output_lines
@@ -223,6 +289,7 @@ fn emit_trigger_body(
                 3,
                 custom_plan,
                 VariableBindingMode::Owned,
+                ControlFlowContext::TriggerOnPressed,
                 output_lines,
             );
             output_lines.push("        } else {".to_string());
@@ -240,6 +307,7 @@ fn emit_trigger_body(
                 2,
                 custom_plan,
                 VariableBindingMode::Owned,
+                ControlFlowContext::TriggerLoopWhileActive,
                 output_lines,
             );
             if !body_has_wait && !slice_ends_with_terminator(&program.statements) {
@@ -258,6 +326,7 @@ fn emit_statement_slice(
     indent_level: usize,
     custom_plan: &CustomCodegenPlan<'_>,
     binding_mode: VariableBindingMode,
+    control_flow: ControlFlowContext,
     output_lines: &mut Vec<String>,
 ) {
     for block in statements {
@@ -266,6 +335,7 @@ fn emit_statement_slice(
             indent_level,
             custom_plan,
             binding_mode,
+            control_flow,
             output_lines,
         );
     }
@@ -276,6 +346,7 @@ fn emit_single_statement(
     indent_level: usize,
     custom_plan: &CustomCodegenPlan<'_>,
     binding_mode: VariableBindingMode,
+    control_flow: ControlFlowContext,
     output_lines: &mut Vec<String>,
 ) {
     let prefix = indent_prefix(indent_level);
@@ -291,6 +362,7 @@ fn emit_single_statement(
                 indent_level.saturating_add(1),
                 custom_plan,
                 binding_mode,
+                control_flow,
                 output_lines,
             );
             output_lines.push(format!("{prefix}}}"));
@@ -307,6 +379,7 @@ fn emit_single_statement(
                 indent_level.saturating_add(1),
                 custom_plan,
                 binding_mode,
+                control_flow,
                 output_lines,
             );
             output_lines.push(format!("{prefix}}} else {{"));
@@ -315,6 +388,7 @@ fn emit_single_statement(
                 indent_level.saturating_add(1),
                 custom_plan,
                 binding_mode,
+                control_flow,
                 output_lines,
             );
             output_lines.push(format!("{prefix}}}"));
@@ -332,6 +406,7 @@ fn emit_single_statement(
                 indent_level.saturating_add(1),
                 custom_plan,
                 binding_mode,
+                control_flow.into_inner_loop(),
                 output_lines,
             );
             if !slice_contains_wait_action(body_blocks, custom_plan, 0)
@@ -354,8 +429,9 @@ fn emit_single_statement(
             ));
             output_lines.push(format!("{inner_prefix}if script_context.should_stop() {{"));
             output_lines.push(format!(
-                "{}return Ok(());",
-                indent_prefix(indent_level.saturating_add(2))
+                "{}{}",
+                indent_prefix(indent_level.saturating_add(2)),
+                control_flow.stop_return_statement()
             ));
             output_lines.push(format!("{inner_prefix}}}"));
             emit_statement_slice(
@@ -363,12 +439,15 @@ fn emit_single_statement(
                 indent_level.saturating_add(1),
                 custom_plan,
                 binding_mode,
+                control_flow.into_inner_loop(),
                 output_lines,
             );
             output_lines.push(format!("{prefix}}}"));
         }
-        StatementKind::BreakLoop => output_lines.push(format!("{prefix}break;")),
-        StatementKind::StopScript => output_lines.push(format!("{prefix}return Ok(());")),
+        StatementKind::BreakLoop => emit_break_loop_statement(&prefix, control_flow, output_lines),
+        StatementKind::StopScript => {
+            output_lines.push(format!("{prefix}{}", control_flow.stop_return_statement()));
+        }
         StatementKind::DoNothing => {
             output_lines.push(format!("{prefix}// Do nothing (explicit no-op block)"));
         }
@@ -484,22 +563,64 @@ fn emit_single_statement(
         } => emit_custom_block_invocation(
             custom_block_id,
             cached_name,
-            &prefix,
+            indent_level,
             custom_plan,
             binding_mode,
+            control_flow,
             output_lines,
         ),
+    }
+}
+
+fn emit_break_loop_statement(
+    prefix: &str,
+    control_flow: ControlFlowContext,
+    output_lines: &mut Vec<String>,
+) {
+    match control_flow {
+        ControlFlowContext::TriggerWhileHeld => {
+            output_lines.push(format!(
+                "{prefix}script_context.wait_fixed_ms({IDLE_POLL_DELAY_MS})?;"
+            ));
+            output_lines.push(format!("{prefix}continue;"));
+        }
+        ControlFlowContext::TriggerOnToggle => {
+            output_lines.push(format!("{prefix}is_toggle_active = false;"));
+            output_lines.push(format!("{prefix}continue;"));
+        }
+        ControlFlowContext::TriggerOnPressed => {
+            output_lines.push(format!("{prefix}continue;"));
+        }
+        ControlFlowContext::TriggerLoopWhileActive => {
+            output_lines.push(format!("{prefix}return Ok(());"));
+        }
+        ControlFlowContext::InnerLoopInRunScript
+        | ControlFlowContext::InnerLoopInCustomTile { .. } => {
+            output_lines.push(format!("{prefix}break;"));
+        }
+        ControlFlowContext::CustomTileRoot {
+            returns_tile_flow: true,
+        } => {
+            output_lines.push(format!("{prefix}return Ok(TileFlow::BreakLoop);"));
+        }
+        ControlFlowContext::CustomTileRoot {
+            returns_tile_flow: false,
+        } => {
+            output_lines.push(format!("{prefix}return Ok(());"));
+        }
     }
 }
 
 fn emit_custom_block_invocation(
     custom_block_id: &str,
     cached_name: &str,
-    prefix: &str,
+    indent_level: usize,
     custom_plan: &CustomCodegenPlan<'_>,
     binding_mode: VariableBindingMode,
+    control_flow: ControlFlowContext,
     output_lines: &mut Vec<String>,
 ) {
+    let prefix = indent_prefix(indent_level);
     let Some(resolved_tile) = custom_plan.lookup_tile(custom_block_id) else {
         output_lines.push(format!(
             "{prefix}// Missing custom tile: {} ({})",
@@ -523,148 +644,70 @@ fn emit_custom_block_invocation(
         ""
     };
 
+    if !custom_plan.uses_tile_flow {
+        output_lines.push(format!(
+            "{prefix}{}(script_context{variable_arg})?;",
+            resolved_tile.function_name
+        ));
+        return;
+    }
+
+    let arm_prefix = indent_prefix(indent_level.saturating_add(1));
     output_lines.push(format!(
-        "{prefix}{}(script_context{variable_arg})?;",
+        "{prefix}match {}(script_context{variable_arg})? {{",
         resolved_tile.function_name
     ));
-}
-
-fn emit_gaussian_wait_lines(
-    base_delay_ms: u64,
-    min_offset_ms: f64,
-    max_offset_ms: f64,
-    mean_offset_ms: f64,
-    std_dev_ms: f64,
-    prefix: &str,
-    output_lines: &mut Vec<String>,
-) {
-    let min_literal = format_f64_literal(min_offset_ms);
-    let max_literal = format_f64_literal(max_offset_ms);
-    let mean_literal = format_f64_literal(mean_offset_ms);
-    let std_dev_literal = format_f64_literal(std_dev_ms);
-    output_lines.push(format!(
-        "{prefix}let gaussian_range_ms = GaussianRangeMs::new({min_literal}, {max_literal}, {mean_literal}, {std_dev_literal})?;"
-    ));
-    if base_delay_ms == 0 {
-        output_lines.push(format!(
-            "{prefix}script_context.wait_gaussian_ms(gaussian_range_ms)?;"
-        ));
-    } else {
-        output_lines.push(format!(
-            "{prefix}script_context.wait_base_plus_gaussian_ms({base_delay_ms}, gaussian_range_ms)?;"
-        ));
-    }
-}
-
-fn format_chord_pressed_expr(
-    trigger_input: InputTrigger,
-    additional_held_inputs: &[InputTrigger],
-) -> String {
-    let mut expressions = Vec::with_capacity(1_usize.saturating_add(additional_held_inputs.len()));
-    expressions.push(format_input_pressed_expr(trigger_input));
-    for required_input in additional_held_inputs {
-        expressions.push(format_input_pressed_expr(*required_input));
-    }
-    expressions.join(" && ")
-}
-
-fn format_input_pressed_expr(trigger: InputTrigger) -> String {
-    match trigger {
-        InputTrigger::Mouse(mouse_button) => {
-            format!("script_context.is_mouse_pressed(MouseButton::{mouse_button:?})?")
+    output_lines.push(format!("{arm_prefix}TileFlow::Continue => {{}}"));
+    match control_flow {
+        ControlFlowContext::TriggerWhileHeld => {
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::BreakLoop => {{ script_context.wait_fixed_ms({IDLE_POLL_DELAY_MS})?; continue; }}"
+            ));
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::StopScript => return Ok(()),"
+            ));
         }
-        InputTrigger::Key(key_code) => {
-            format!("script_context.is_key_pressed(KeyCode::{key_code:?})?")
+        ControlFlowContext::TriggerOnToggle => {
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::BreakLoop => {{ is_toggle_active = false; continue; }}"
+            ));
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::StopScript => return Ok(()),"
+            ));
+        }
+        ControlFlowContext::TriggerOnPressed => {
+            output_lines.push(format!("{arm_prefix}TileFlow::BreakLoop => continue,"));
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::StopScript => return Ok(()),"
+            ));
+        }
+        ControlFlowContext::TriggerLoopWhileActive => {
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::BreakLoop | TileFlow::StopScript => return Ok(()),"
+            ));
+        }
+        ControlFlowContext::InnerLoopInRunScript => {
+            output_lines.push(format!("{arm_prefix}TileFlow::BreakLoop => break,"));
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::StopScript => return Ok(()),"
+            ));
+        }
+        ControlFlowContext::CustomTileRoot { .. } => {
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::BreakLoop => return Ok(TileFlow::BreakLoop),"
+            ));
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::StopScript => return Ok(TileFlow::StopScript),"
+            ));
+        }
+        ControlFlowContext::InnerLoopInCustomTile { .. } => {
+            output_lines.push(format!("{arm_prefix}TileFlow::BreakLoop => break,"));
+            output_lines.push(format!(
+                "{arm_prefix}TileFlow::StopScript => return Ok(TileFlow::StopScript),"
+            ));
         }
     }
-}
-
-fn format_condition_expr(condition: &ConditionExpr) -> String {
-    match condition {
-        ConditionExpr::IsInputPressed { input } => format_input_pressed_expr(*input),
-        ConditionExpr::RandomChance { chance_percent } => {
-            let clamped_percent = if chance_percent.is_finite() {
-                chance_percent.clamp(0.0, 100.0)
-            } else {
-                0.0
-            };
-            format!(
-                "(rand::rng().random_range(0.0_f64..100.0_f64) < {})",
-                format_f64_literal(clamped_percent)
-            )
-        }
-        ConditionExpr::CompareVariable {
-            variable_name,
-            operator,
-            target_value,
-        } => {
-            let read_expr =
-                format!("script_variables.get({variable_name:?}).copied().unwrap_or(0.0_f64)");
-            let target_literal = format_f64_literal(*target_value);
-            match operator {
-                ComparisonOperator::Equal => {
-                    format!("(({read_expr} - {target_literal}).abs() <= 1e-9_f64)")
-                }
-                ComparisonOperator::NotEqual => {
-                    format!("(({read_expr} - {target_literal}).abs() > 1e-9_f64)")
-                }
-                ComparisonOperator::LessThan => format!("({read_expr} < {target_literal})"),
-                ComparisonOperator::LessOrEqual => format!("({read_expr} <= {target_literal})"),
-                ComparisonOperator::GreaterThan => format!("({read_expr} > {target_literal})"),
-                ComparisonOperator::GreaterOrEqual => format!("({read_expr} >= {target_literal})"),
-            }
-        }
-        ConditionExpr::Not { inner_condition } => {
-            format!("!({})", format_condition_expr(inner_condition))
-        }
-        ConditionExpr::And {
-            left_condition,
-            right_condition,
-        } => format!(
-            "({}) && ({})",
-            format_condition_expr(left_condition),
-            format_condition_expr(right_condition)
-        ),
-        ConditionExpr::Or {
-            left_condition,
-            right_condition,
-        } => format!(
-            "({}) || ({})",
-            format_condition_expr(left_condition),
-            format_condition_expr(right_condition)
-        ),
-    }
-}
-
-fn indent_prefix(indent_level: usize) -> String {
-    " ".repeat(indent_level.saturating_mul(INDENT_WIDTH_SPACES))
-}
-
-fn format_f64_literal(numeric_value: f64) -> String {
-    let finite_value = if numeric_value.is_finite() {
-        numeric_value
-    } else {
-        0.0
-    };
-    let formatted = format!("{finite_value:?}");
-    if formatted.contains('.') || formatted.contains('e') || formatted.contains('E') {
-        format!("{formatted}_f64")
-    } else {
-        format!("{formatted}.0_f64")
-    }
-}
-
-fn sanitize_single_line_comment(raw_text: &str) -> String {
-    raw_text
-        .chars()
-        .map(|character| {
-            if character == '\n' || character == '\r' {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect()
+    output_lines.push(format!("{prefix}}}"));
 }
 
 #[cfg(test)]

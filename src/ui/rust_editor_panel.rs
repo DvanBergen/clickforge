@@ -1,10 +1,12 @@
-use std::sync::Arc;
+mod snippet_insertion;
+mod syntax;
+
 use std::time::Duration;
 
-use egui::text::LayoutJob;
+use egui::text_edit::TextEditOutput;
 use egui::{
-    Align, Button, Color32, CornerRadius, FontId, Frame, Galley, Id, Label, Layout, Margin,
-    RichText, ScrollArea, Sense, Stroke, TextBuffer, TextEdit, TextFormat, Ui, pos2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect,
+    RichText, ScrollArea, Sense, Stroke, TextBuffer, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::models::{
@@ -15,83 +17,46 @@ use crate::ui::theme::{
     ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_SM_PX,
     FONT_SIZE_MONOSPACE_PX, FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_DANGER_INK,
     STATUS_DANGER_SOLID, STATUS_DANGER_TINT, STATUS_INFO_INK, STATUS_RUNNING_INK, SURFACE_CODE,
-    SURFACE_ELEVATED, SURFACE_PANEL, SYNTAX_COMMENT, SYNTAX_KEYWORD, SYNTAX_NUMBER, SYNTAX_STRING,
-    SYNTAX_TYPE, TEXT_MUTED, TEXT_PRIMARY, paint_status_dot, render_badge_pill, rich_mono,
-    rich_semibold,
+    SURFACE_ELEVATED, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, paint_status_dot, render_badge_pill,
+    rich_mono, rich_semibold,
+};
+
+pub use snippet_insertion::insert_rust_snippet_into_editor;
+pub(crate) use syntax::{build_highlighted_rust_layout_job, layout_highlighted_rust_source};
+
+use snippet_insertion::{
+    clear_starter_confirm_state, rust_source_text_edit_id, rust_starter_confirm_id,
 };
 
 const DIAGNOSTICS_EXPANDED_HEIGHT_PX: f32 = 148.0;
-const DIAGNOSTICS_EXPANDED_HEADER_OVERHEAD_PX: f32 = 48.0;
+const DIAGNOSTICS_MIN_EXPANDED_HEIGHT_PX: f32 = 84.0;
+const DIAGNOSTICS_EXPANDED_HEADER_OVERHEAD_PX: f32 = 46.0;
 const DIAGNOSTICS_STRIP_HEIGHT_PX: f32 = 32.0;
 const EDITOR_VERTICAL_CHROME_OVERHEAD_PX: f32 = 34.0;
-const MIN_EDITOR_HEIGHT_PX: f32 = 200.0;
-const MIN_EDITOR_WIDTH_PX: f32 = 320.0;
+const MIN_EDITOR_HEIGHT_PX: f32 = 110.0;
+const MIN_EDITOR_WIDTH_PX: f32 = 260.0;
 const MIN_MONO_GLYPH_ADVANCE_PX: f32 = 7.5;
 const EDITOR_HORIZONTAL_TAIL_PADDING_PX: f32 = 40.0;
 const GUTTER_DIGIT_WIDTH_PX: f32 = 8.5;
-const GUTTER_HORIZONTAL_PADDING_PX: f32 = 12.0;
+const GUTTER_HORIZONTAL_PADDING_PX: f32 = 14.0;
+const GUTTER_TEXT_RIGHT_PADDING_PX: f32 = 6.0;
 const MIN_GUTTER_WIDTH_PX: f32 = 42.0;
-const EDITOR_CHROME_RESERVED_WIDTH_PX: f32 = 34.0;
+const EDITOR_CHROME_RESERVED_WIDTH_PX: f32 = 36.0;
 const STARTER_CONFIRM_TIMEOUT_SECONDS: f64 = 4.0;
 const STARTER_CONFIRM_REPAINT_INTERVAL_MS: u64 = 250;
 const STATUS_DOT_RADIUS_PX: f32 = 4.0;
 const CHECKMARK_ICON_SIZE_PX: f32 = 12.0;
-const DESIRED_EDITOR_ROWS_COUNT: usize = 20;
-
-const RUST_KEYWORDS: [&str; 27] = [
-    "as", "break", "const", "continue", "crate", "else", "enum", "false", "fn", "for", "if",
-    "impl", "in", "let", "loop", "match", "mod", "mut", "pub", "ref", "return", "self", "struct",
-    "true", "use", "where", "while",
-];
-
-const RUST_SDK_TYPES: [&str; 18] = [
-    "ScriptContext",
-    "ScriptResult",
-    "GaussianRangeMs",
-    "MouseButton",
-    "KeyCode",
-    "InputTrigger",
-    "Ok",
-    "Err",
-    "Some",
-    "None",
-    "Option",
-    "Result",
-    "String",
-    "Vec",
-    "u32",
-    "u64",
-    "i32",
-    "f64",
-];
-
-const SNIPPET_CATALOG: [(&str, &str); 4] = [
-    (
-        "While Held",
-        "\n    if script_context.is_mouse_pressed(MouseButton::Left)? {\n        script_context.mouse_click(MouseButton::Left, 12)?;\n    }\n",
-    ),
-    (
-        "Gaussian Wait",
-        "\n    let jitter_range_ms = GaussianRangeMs::new(10.0, 20.0, 15.0, 2.5)?;\n    script_context.wait_base_plus_gaussian_ms(45, jitter_range_ms)?;\n",
-    ),
-    (
-        "Mouse Click",
-        "\n    script_context.mouse_click(MouseButton::Left, 12)?;\n",
-    ),
-    (
-        "Type Text",
-        "\n    script_context.type_text(\"hello\", 35, 10)?;\n",
-    ),
-];
+const DESIRED_EDITOR_ROWS_COUNT: usize = 12;
 
 /// Actions emitted by the Advanced Rust editor panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RustEditorAction {
     MarkDirty,
     CompileActiveScript,
+    OpenSnippetsModal,
 }
 
-/// Renders the syntax-highlighted Advanced Rust code editor, SDK snippets, and diagnostics.
+/// Renders the syntax-highlighted Advanced Rust code editor, Snippets trigger, and diagnostics.
 pub fn render_rust_editor_panel(
     ui: &mut Ui,
     script: &mut ScriptDocument,
@@ -102,7 +67,7 @@ pub fn render_rust_editor_panel(
 ) {
     let is_valid = validation_report.is_valid();
     let is_compiling = runtime_phase == ScriptExecutionPhase::Compiling;
-    let starter_confirm_id = Id::unique(("rust_starter_template_confirm_at", script.id.as_str()));
+    let starter_confirm_id = rust_starter_confirm_id(script.id.as_str());
 
     render_editor_toolbar(
         ui,
@@ -117,13 +82,17 @@ pub fn render_rust_editor_panel(
 
     let should_expand_diagnostics =
         !is_compiling && compile_result.is_some_and(|result| !result.diagnostics.is_empty());
+    let available_height_px = ui.available_height();
     let diagnostics_height_px = if should_expand_diagnostics {
-        DIAGNOSTICS_EXPANDED_HEIGHT_PX
+        (available_height_px - MIN_EDITOR_HEIGHT_PX - EDITOR_VERTICAL_CHROME_OVERHEAD_PX).clamp(
+            DIAGNOSTICS_MIN_EXPANDED_HEIGHT_PX,
+            DIAGNOSTICS_EXPANDED_HEIGHT_PX,
+        )
     } else {
         DIAGNOSTICS_STRIP_HEIGHT_PX
     };
     let editor_height_px =
-        (ui.available_height() - diagnostics_height_px - EDITOR_VERTICAL_CHROME_OVERHEAD_PX)
+        (available_height_px - diagnostics_height_px - EDITOR_VERTICAL_CHROME_OVERHEAD_PX)
             .max(MIN_EDITOR_HEIGHT_PX);
 
     let line_count = script.rust_source.split('\n').count().max(1);
@@ -135,7 +104,7 @@ pub fn render_rust_editor_panel(
     ui.add_space(6.0);
     if should_expand_diagnostics {
         if let Some(result) = compile_result {
-            render_expanded_diagnostics_pane(ui, result, line_count);
+            render_expanded_diagnostics_pane(ui, result, line_count, diagnostics_height_px);
         }
     } else {
         render_compact_diagnostics_strip(ui, is_compiling, compile_result, line_count);
@@ -160,10 +129,6 @@ fn is_starter_confirm_armed(
     false
 }
 
-fn clear_starter_confirm_state(egui_context: &egui::Context, confirm_id: Id) {
-    egui_context.data_mut(|data| data.remove::<f64>(confirm_id));
-}
-
 fn render_editor_toolbar(
     ui: &mut Ui,
     script: &mut ScriptDocument,
@@ -181,17 +146,23 @@ fn render_editor_toolbar(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(rich_semibold(
-                    "SDK Snippets:",
+                let snippets_button = Button::new(rich_semibold(
+                    "Snippets...",
                     FONT_SIZE_SMALL_PX,
-                    TEXT_MUTED,
-                ));
-                for (snippet_label, snippet_code) in SNIPPET_CATALOG {
-                    if render_snippet_button(ui, snippet_label) {
-                        insert_snippet_into_source(&mut script.rust_source, snippet_code);
-                        clear_starter_confirm_state(ui.ctx(), starter_confirm_id);
-                        emitted_actions.push(RustEditorAction::MarkDirty);
-                    }
+                    TEXT_PRIMARY,
+                ))
+                .fill(SURFACE_ELEVATED)
+                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
+                let snippets_tooltip =
+                    "Browse pre-built Rust blueprints and insertable SDK code fragments";
+                if ui
+                    .add(snippets_button)
+                    .on_hover_text(snippets_tooltip)
+                    .clicked()
+                {
+                    clear_starter_confirm_state(ui.ctx(), starter_confirm_id);
+                    emitted_actions.push(RustEditorAction::OpenSnippetsModal);
                 }
 
                 ui.separator();
@@ -249,6 +220,11 @@ fn render_starter_template_controls(
         .clicked()
     {
         script.rust_source = ScriptDocument::default_rust_starter_source();
+        let editor_id = rust_source_text_edit_id(script.id.as_str());
+        if let Some(mut editor_state) = TextEdit::load_state(ui.ctx(), editor_id) {
+            editor_state.cursor.set_char_range(None);
+            TextEdit::store_state(ui.ctx(), editor_id, editor_state);
+        }
         clear_starter_confirm_state(ui.ctx(), starter_confirm_id);
         emitted_actions.push(RustEditorAction::MarkDirty);
     }
@@ -300,26 +276,6 @@ fn render_compile_action_button(
     }
 }
 
-fn render_snippet_button(ui: &mut Ui, label_text: &str) -> bool {
-    let snippet_button = Button::new(
-        RichText::new(format!("+ {label_text}"))
-            .size(FONT_SIZE_SMALL_PX)
-            .color(TEXT_PRIMARY),
-    )
-    .fill(SURFACE_ELEVATED)
-    .stroke(Stroke::new(1.0, BORDER_STRONG))
-    .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
-    ui.add(snippet_button).clicked()
-}
-
-fn insert_snippet_into_source(rust_source: &mut String, snippet_text: &str) {
-    if let Some(return_offset_bytes) = rust_source.rfind("Ok(())") {
-        rust_source.insert_str(return_offset_bytes, snippet_text);
-        return;
-    }
-    rust_source.push_str(snippet_text);
-}
-
 fn render_code_editor_area(
     ui: &mut Ui,
     script: &mut ScriptDocument,
@@ -348,6 +304,7 @@ fn render_code_editor_area(
         .max(MIN_MONO_GLYPH_ADVANCE_PX);
     let editor_target_width_px = viewport_width_px
         .max((longest_line_chars as f32) * glyph_advance_px + EDITOR_HORIZONTAL_TAIL_PADDING_PX);
+    let editor_id = rust_source_text_edit_id(script.id.as_str());
 
     Frame::NONE
         .fill(SURFACE_CODE)
@@ -355,22 +312,22 @@ fn render_code_editor_area(
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
-            ScrollArea::both()
-                .id_salt(("rust_code_editor_scroll", script.id.as_str()))
-                .max_height(editor_height_px)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        render_line_number_gutter(
-                            ui,
-                            line_count,
-                            digit_width,
-                            gutter_width_px,
-                            &mono_font,
-                            line_height_px,
-                        );
-                        ui.separator();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (gutter_rect, _) =
+                    ui.allocate_exact_size(vec2(gutter_width_px, editor_height_px), Sense::hover());
+                let (divider_rect, _) =
+                    ui.allocate_exact_size(vec2(1.0, editor_height_px), Sense::hover());
+                ui.painter().line_segment(
+                    [divider_rect.center_top(), divider_rect.center_bottom()],
+                    Stroke::new(1.0, BORDER_SUBTLE),
+                );
 
+                let scroll_output = ScrollArea::both()
+                    .id_salt(("rust_code_editor_scroll", script.id.as_str()))
+                    .max_height(editor_height_px)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                         let mut layouter =
                             |editor_ui: &Ui,
                              source_buffer: &dyn TextBuffer,
@@ -382,64 +339,91 @@ fn render_code_editor_area(
                                     line_height_px,
                                 )
                             };
-
-                        let editor_response = ui.add(
-                            TextEdit::multiline(&mut script.rust_source)
-                                .id_salt(("rust_source_input", script.id.as_str()))
-                                .font(mono_font.clone())
-                                .code_editor()
-                                .desired_rows(DESIRED_EDITOR_ROWS_COUNT)
-                                .desired_width(editor_target_width_px)
-                                .frame(Frame::NONE)
-                                .layouter(&mut layouter),
-                        );
-                        if editor_response.changed() {
-                            did_change = true;
-                        }
+                        TextEdit::multiline(&mut script.rust_source)
+                            .id(editor_id)
+                            .font(mono_font.clone())
+                            .code_editor()
+                            .desired_rows(DESIRED_EDITOR_ROWS_COUNT)
+                            .desired_width(editor_target_width_px)
+                            .frame(Frame::NONE)
+                            .layouter(&mut layouter)
+                            .show(ui)
                     });
-                });
+
+                if scroll_output.inner.response.changed() {
+                    did_change = true;
+                }
+                paint_pinned_line_number_gutter(
+                    ui,
+                    gutter_rect,
+                    scroll_output.inner_rect,
+                    &scroll_output.inner,
+                    line_count,
+                    &mono_font,
+                    line_height_px,
+                );
+            });
         });
 
     did_change
 }
 
-fn render_line_number_gutter(
-    ui: &mut Ui,
+fn paint_pinned_line_number_gutter(
+    ui: &Ui,
+    gutter_rect: Rect,
+    code_viewport_rect: Rect,
+    editor_output: &TextEditOutput,
     line_count: usize,
-    digit_width: usize,
-    gutter_width_px: f32,
     mono_font: &FontId,
     line_height_px: f32,
 ) {
-    let mut line_numbers_text = String::with_capacity(line_count.saturating_mul(digit_width + 1));
-    for line_number in 1..=line_count {
-        if line_number > 1 {
-            line_numbers_text.push('\n');
-        }
-        line_numbers_text.push_str(&format!("{line_number:>width$}", width = digit_width));
+    let visible_gutter_rect = Rect::from_min_max(
+        pos2(
+            gutter_rect.min.x,
+            code_viewport_rect.min.y.max(gutter_rect.min.y),
+        ),
+        pos2(
+            gutter_rect.max.x,
+            code_viewport_rect.max.y.min(gutter_rect.max.y),
+        ),
+    )
+    .intersect(ui.clip_rect());
+    if visible_gutter_rect.height() <= 0.0 {
+        return;
     }
 
-    let mut gutter_job = LayoutJob::default();
-    gutter_job.wrap.max_width = f32::INFINITY;
-    gutter_job.append(
-        &line_numbers_text,
-        0.0,
-        TextFormat {
-            font_id: mono_font.clone(),
-            color: TEXT_MUTED,
-            line_height: Some(line_height_px),
-            ..Default::default()
-        },
-    );
+    let painter = ui.painter().with_clip_rect(visible_gutter_rect);
+    let galley_top_y_px = editor_output.galley_pos.y;
+    let number_right_x_px = gutter_rect.max.x - GUTTER_TEXT_RIGHT_PADDING_PX;
+    let first_visible_index = ((visible_gutter_rect.min.y - galley_top_y_px) / line_height_px)
+        .floor()
+        .max(0.0) as usize;
+    let start_index = first_visible_index.saturating_sub(1);
 
-    let min_gutter_height_px = (line_count as f32) * line_height_px;
-    ui.allocate_ui_with_layout(
-        vec2(gutter_width_px, min_gutter_height_px),
-        Layout::top_down(Align::Max),
-        |ui| {
-            ui.add(Label::new(gutter_job).selectable(false));
-        },
-    );
+    for line_index in start_index..line_count {
+        let (row_top_y_px, row_center_y_px) =
+            if let Some(placed_row) = editor_output.galley.rows.get(line_index) {
+                let row_rect = placed_row.rect();
+                (
+                    galley_top_y_px + row_rect.min.y,
+                    galley_top_y_px + row_rect.center().y,
+                )
+            } else {
+                let fallback_top_y_px = galley_top_y_px + (line_index as f32) * line_height_px;
+                (fallback_top_y_px, fallback_top_y_px + line_height_px * 0.5)
+            };
+        if row_top_y_px > visible_gutter_rect.max.y {
+            break;
+        }
+        let line_number = line_index.saturating_add(1);
+        painter.text(
+            pos2(number_right_x_px, row_center_y_px),
+            Align2::RIGHT_CENTER,
+            line_number.to_string(),
+            mono_font.clone(),
+            TEXT_MUTED,
+        );
+    }
 }
 
 fn render_diagnostics_container(ui: &mut Ui, render_contents: impl FnOnce(&mut Ui)) {
@@ -548,6 +532,7 @@ fn render_expanded_diagnostics_pane(
     ui: &mut Ui,
     compile_result: &CompileResultSnapshot,
     line_count: usize,
+    diagnostics_height_px: f32,
 ) {
     let error_count = compile_result
         .diagnostics
@@ -603,10 +588,7 @@ fn render_expanded_diagnostics_pane(
         ui.add_space(4.0);
         ScrollArea::vertical()
             .id_salt("rust_compiler_diagnostics_scroll")
-            .max_height(
-                (DIAGNOSTICS_EXPANDED_HEIGHT_PX - DIAGNOSTICS_EXPANDED_HEADER_OVERHEAD_PX)
-                    .max(60.0),
-            )
+            .max_height((diagnostics_height_px - DIAGNOSTICS_EXPANDED_HEADER_OVERHEAD_PX).max(40.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for diagnostic in &compile_result.diagnostics {
@@ -653,115 +635,4 @@ fn render_single_diagnostic_row(ui: &mut Ui, diagnostic: &CompilerDiagnostic) {
             ui.label(rich_mono(trimmed_excerpt, FONT_SIZE_SMALL_PX, TEXT_MUTED));
         }
     }
-}
-
-fn layout_highlighted_rust_source(
-    ui: &Ui,
-    source_text: &str,
-    mono_font: &FontId,
-    line_height_px: f32,
-) -> Arc<Galley> {
-    let mut layout_job = LayoutJob::default();
-    layout_job.wrap.max_width = f32::INFINITY;
-    layout_job.keep_trailing_whitespace = true;
-
-    let mut append_segment = |segment_text: &str, text_color: Color32| {
-        layout_job.append(
-            segment_text,
-            0.0,
-            TextFormat {
-                font_id: mono_font.clone(),
-                color: text_color,
-                line_height: Some(line_height_px),
-                ..Default::default()
-            },
-        );
-    };
-
-    let total_bytes = source_text.len();
-    let mut cursor_byte: usize = 0;
-
-    while cursor_byte < total_bytes {
-        let current_slice = &source_text[cursor_byte..];
-        let Some(first_character) = current_slice.chars().next() else {
-            break;
-        };
-
-        let (token_len_bytes, token_color) = if current_slice.starts_with("//") {
-            (find_line_end_offset_bytes(current_slice), SYNTAX_COMMENT)
-        } else if first_character == '"' {
-            (
-                find_quoted_string_end_offset_bytes(current_slice),
-                SYNTAX_STRING,
-            )
-        } else if first_character.is_ascii_alphabetic() || first_character == '_' {
-            let ident_end_bytes = find_identifier_end_offset_bytes(current_slice);
-            (
-                ident_end_bytes,
-                classify_identifier_color(&current_slice[..ident_end_bytes]),
-            )
-        } else if first_character.is_ascii_digit() {
-            (find_number_end_offset_bytes(current_slice), SYNTAX_NUMBER)
-        } else {
-            (first_character.len_utf8(), TEXT_PRIMARY)
-        };
-
-        append_segment(&current_slice[..token_len_bytes], token_color);
-        cursor_byte = cursor_byte.saturating_add(token_len_bytes);
-    }
-
-    ui.painter().layout_job(layout_job)
-}
-
-fn find_line_end_offset_bytes(remaining_slice: &str) -> usize {
-    remaining_slice.find('\n').unwrap_or(remaining_slice.len())
-}
-
-fn find_quoted_string_end_offset_bytes(remaining_slice: &str) -> usize {
-    let mut is_escaped = false;
-    for (byte_offset, character) in remaining_slice.char_indices().skip(1) {
-        if is_escaped {
-            is_escaped = false;
-            continue;
-        }
-        if character == '\\' {
-            is_escaped = true;
-            continue;
-        }
-        if character == '"' {
-            return byte_offset.saturating_add(1);
-        }
-        if character == '\n' {
-            return byte_offset;
-        }
-    }
-    remaining_slice.len()
-}
-
-fn find_identifier_end_offset_bytes(remaining_slice: &str) -> usize {
-    for (byte_offset, character) in remaining_slice.char_indices() {
-        if !(character.is_ascii_alphanumeric() || character == '_') {
-            return byte_offset;
-        }
-    }
-    remaining_slice.len()
-}
-
-fn find_number_end_offset_bytes(remaining_slice: &str) -> usize {
-    for (byte_offset, character) in remaining_slice.char_indices() {
-        if !(character.is_ascii_digit() || character == '.' || character == '_') {
-            return byte_offset;
-        }
-    }
-    remaining_slice.len()
-}
-
-fn classify_identifier_color(identifier: &str) -> Color32 {
-    if RUST_KEYWORDS.contains(&identifier) {
-        return SYNTAX_KEYWORD;
-    }
-    if RUST_SDK_TYPES.contains(&identifier) {
-        return SYNTAX_TYPE;
-    }
-    TEXT_PRIMARY
 }

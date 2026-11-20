@@ -1,19 +1,21 @@
+mod row_builder;
+
 use egui::{
     Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout,
     Margin, Modal, Modifiers, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
     TextEdit, Ui, pos2, vec2,
 };
 
-use crate::models::{
-    ActiveWindowSnapshot, GameTargetRule, RunningProcessEntry, TargetMatchMode,
-    correlate_process_for_window,
-};
+use crate::models::{ActiveWindowSnapshot, GameTargetRule, RunningProcessEntry, TargetMatchMode};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX,
-    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
-    FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_RUNNING_INK, STATUS_RUNNING_TINT, SURFACE_ELEVATED,
-    SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, font_family_semibold, rich_bold,
-    rich_semibold, truncate_display_text,
+    ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_PILL_PX,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX, FONT_SIZE_SMALL_PX,
+    INK_ON_ACCENT, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY,
+    font_family_semibold, rich_bold, rich_semibold,
+};
+
+use row_builder::{
+    BADGE_ACCENT, BadgePalette, PickerRowItem, SELF_APP_TOOLTIP, build_active_tab_rows,
 };
 
 const PICKER_MODAL_WIDTH_PX: f32 = 780.0;
@@ -26,11 +28,6 @@ const ROW_PADDING_X_PX: f32 = 12.0;
 const BADGE_PADDING_X_PX: f32 = 7.0;
 const BADGE_HEIGHT_PX: f32 = 19.0;
 const EMPTY_MIN_HEIGHT_PX: f32 = 110.0;
-const MAX_TITLE_CHARS: usize = 54;
-const MAX_COMMAND_CHARS: usize = 84;
-const SELF_APP_ID_LOWER: &str = "clickforge";
-const SELF_APP_TOOLTIP: &str =
-    "This is ClickForge itself. Avoid binding an automated clicker here.";
 
 /// Active tab inside the Cheat Engine style target picker dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -51,6 +48,8 @@ pub struct TargetPickerState {
     pub selected_process_pid: Option<u32>,
     pub is_games_only_enabled: bool,
     should_focus_search: bool,
+    last_scroll_offset_y_px: f32,
+    last_viewport_height_px: f32,
 }
 
 /// Stable identity key used to retain window selection across live refreshes.
@@ -62,7 +61,7 @@ pub struct WindowSelectionIdentity {
 }
 
 impl WindowSelectionIdentity {
-    fn from_snapshot(window: &ActiveWindowSnapshot) -> Self {
+    pub(super) fn from_snapshot(window: &ActiveWindowSnapshot) -> Self {
         Self {
             window_id: window.window_id,
             app_id: window.app_id.clone(),
@@ -72,11 +71,15 @@ impl WindowSelectionIdentity {
 }
 
 impl TargetPickerState {
-    /// Opens the modal, clears any stale search query, and schedules search input focus.
+    /// Opens the modal, clears stale search and prior selections, and focuses the search bar.
     pub fn open(&mut self) {
         self.is_open = true;
         self.search_query.clear();
+        self.selected_window_identity = None;
+        self.selected_process_pid = None;
         self.should_focus_search = true;
+        self.last_scroll_offset_y_px = 0.0;
+        self.last_viewport_height_px = 0.0;
     }
 
     fn close(&mut self) {
@@ -91,62 +94,6 @@ pub enum TargetPickerAction {
     RefreshTargets,
     AttachTargetRule(GameTargetRule),
     SetScopeGlobal,
-}
-
-type BadgePalette = (Color32, Color32, Color32);
-
-const BADGE_ACCENT: BadgePalette = (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY);
-const BADGE_RUNNING: BadgePalette = (STATUS_RUNNING_TINT, STATUS_RUNNING_INK, STATUS_RUNNING_INK);
-const BADGE_MUTED: BadgePalette = (SURFACE_PANEL, TEXT_MUTED, BORDER_SUBTLE);
-
-enum PickerRowSource<'slice> {
-    Window(&'slice ActiveWindowSnapshot),
-    Process(&'slice RunningProcessEntry),
-}
-
-struct PickerRowItem<'slice> {
-    title: String,
-    subtitle: String,
-    sort_key: (bool, bool, bool, String, u32),
-    badges: Vec<(String, BadgePalette)>,
-    is_self_app: bool,
-    hover_tooltip: Option<String>,
-    source: PickerRowSource<'slice>,
-}
-
-impl PickerRowItem<'_> {
-    fn is_selected(&self, state: &TargetPickerState) -> bool {
-        match self.source {
-            PickerRowSource::Window(window) => {
-                let identity = WindowSelectionIdentity::from_snapshot(window);
-                state.selected_window_identity.as_ref() == Some(&identity)
-            }
-            PickerRowSource::Process(process) => state.selected_process_pid == Some(process.pid),
-        }
-    }
-
-    fn select_in(&self, state: &mut TargetPickerState) {
-        match self.source {
-            PickerRowSource::Window(window) => {
-                state.selected_window_identity =
-                    Some(WindowSelectionIdentity::from_snapshot(window));
-            }
-            PickerRowSource::Process(process) => state.selected_process_pid = Some(process.pid),
-        }
-    }
-
-    fn build_rule(
-        &self,
-        processes: &[RunningProcessEntry],
-        mode: TargetMatchMode,
-    ) -> GameTargetRule {
-        match self.source {
-            PickerRowSource::Window(window) => {
-                GameTargetRule::from_window_and_processes(window, processes, mode)
-            }
-            PickerRowSource::Process(process) => GameTargetRule::from_process(process, mode),
-        }
-    }
 }
 
 /// Renders the 2-tab Cheat Engine style target picker modal when open.
@@ -182,11 +129,6 @@ pub fn render_target_picker_modal(
         emitted_actions.push(TargetPickerAction::RefreshTargets);
     }
 
-    let active_rows = build_active_tab_rows(picker_state, open_windows, running_processes);
-    if step_delta != 0 && !active_rows.is_empty() {
-        step_row_selection(picker_state, &active_rows, step_delta);
-    }
-
     let modal_frame = Frame::NONE
         .fill(SURFACE_PANEL)
         .stroke(Stroke::new(1.0, BORDER_STRONG))
@@ -203,20 +145,36 @@ pub fn render_target_picker_modal(
         .frame(modal_frame)
         .show(egui_context, |ui| {
             ui.set_width(PICKER_MODAL_WIDTH_PX);
-            let counts = (open_windows.len(), running_processes.len());
-            render_top_bar(ui, picker_state, counts.0, counts.1, emitted_actions);
+            render_top_bar(
+                ui,
+                picker_state,
+                open_windows.len(),
+                running_processes.len(),
+                emitted_actions,
+            );
+            if !picker_state.is_open {
+                return;
+            }
             ui.add_space(8.0);
+
+            let active_rows = build_active_tab_rows(picker_state, open_windows, running_processes);
+            let stepped_row_index = if step_delta != 0 {
+                step_row_selection(picker_state, &active_rows, step_delta)
+            } else {
+                None
+            };
 
             let double_clicked = render_row_list(
                 ui,
                 picker_state,
                 &active_rows,
+                stepped_row_index,
                 running_processes,
                 emitted_actions,
             );
             let mut candidate = active_rows
                 .iter()
-                .find(|row| row.is_selected(picker_state))
+                .find(|row| !row.is_self_app && row.is_selected(picker_state))
                 .map(|row| row.build_rule(running_processes, picker_state.match_mode));
 
             let confirmed =
@@ -238,15 +196,33 @@ pub fn render_target_picker_modal(
     }
 }
 
-fn step_row_selection(state: &mut TargetPickerState, rows: &[PickerRowItem<'_>], delta: isize) {
-    let last_index = rows.len().saturating_sub(1);
-    let next_index = match rows.iter().position(|row| row.is_selected(state)) {
+fn step_row_selection(
+    state: &mut TargetPickerState,
+    rows: &[PickerRowItem<'_>],
+    delta: isize,
+) -> Option<usize> {
+    let selectable_indices: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(row_index, row)| (!row.is_self_app).then_some(row_index))
+        .collect();
+    if selectable_indices.is_empty() {
+        return None;
+    }
+
+    let last_slot = selectable_indices.len().saturating_sub(1);
+    let current_slot = selectable_indices
+        .iter()
+        .position(|row_index| rows[*row_index].is_selected(state));
+    let next_slot = match current_slot {
         None if delta >= 0 => 0,
-        None => last_index,
-        Some(index) if delta >= 0 => index.saturating_add(1).min(last_index),
-        Some(index) => index.saturating_sub(1),
+        None => last_slot,
+        Some(slot_index) if delta >= 0 => slot_index.saturating_add(1).min(last_slot),
+        Some(slot_index) => slot_index.saturating_sub(1),
     };
-    rows[next_index].select_in(state);
+    let target_row_index = selectable_indices[next_slot];
+    rows[target_row_index].select_in(state);
+    Some(target_row_index)
 }
 
 fn render_top_bar(
@@ -263,13 +239,19 @@ fn render_top_bar(
             TEXT_PRIMARY,
         ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let close = ui.button("Close").on_hover_text("Close dialog (Esc)");
-            if close.clicked() {
+            if ui
+                .button("Close")
+                .on_hover_text("Close dialog (Esc)")
+                .clicked()
+            {
                 picker_state.close();
             }
             let refresh_tooltip = "Rescan open compositor windows and /proc processes (F5)";
-            let refresh = ui.button("Refresh").on_hover_text(refresh_tooltip);
-            if refresh.clicked() {
+            if ui
+                .button("Refresh")
+                .on_hover_text(refresh_tooltip)
+                .clicked()
+            {
                 emitted_actions.push(TargetPickerAction::RefreshTargets);
             }
         });
@@ -291,8 +273,9 @@ fn render_top_bar(
             let button = Button::new(rich_semibold(label_text, FONT_SIZE_BODY_PX, ink))
                 .fill(fill)
                 .stroke(Stroke::new(1.0, border));
-            if ui.add(button).clicked() {
+            if ui.add(button).clicked() && picker_state.active_tab != tab_kind {
                 picker_state.active_tab = tab_kind;
+                picker_state.last_scroll_offset_y_px = 0.0;
             }
         }
 
@@ -329,6 +312,7 @@ fn render_row_list(
     ui: &mut Ui,
     picker_state: &mut TargetPickerState,
     active_rows: &[PickerRowItem<'_>],
+    stepped_row_index: Option<usize>,
     running_processes: &[RunningProcessEntry],
     emitted_actions: &mut Vec<TargetPickerAction>,
 ) -> Option<GameTargetRule> {
@@ -343,18 +327,34 @@ fn render_row_list(
     } else {
         ("target_picker_processes_scroll", PROCESS_ROW_HEIGHT_PX)
     };
+    let desired_scroll_offset_y_px = stepped_row_index.and_then(|row_index| {
+        compute_scroll_offset_for_row(
+            row_index,
+            row_height_px,
+            picker_state.last_scroll_offset_y_px,
+            picker_state.last_viewport_height_px,
+        )
+    });
     let mut double_clicked_rule: Option<GameTargetRule> = None;
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = ROW_GAP_Y_PX;
-        ScrollArea::vertical()
+        let mut scroll_area = ScrollArea::vertical()
             .id_salt(scroll_salt)
             .max_height(PICKER_LIST_HEIGHT_PX)
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height_px, active_rows.len(), |ui, row_range| {
+            .auto_shrink([false, false]);
+        if let Some(target_offset_y_px) = desired_scroll_offset_y_px {
+            scroll_area = scroll_area.vertical_scroll_offset(target_offset_y_px);
+        }
+
+        let scroll_output =
+            scroll_area.show_rows(ui, row_height_px, active_rows.len(), |ui, row_range| {
                 for row_item in &active_rows[row_range] {
                     let is_selected = row_item.is_selected(picker_state);
                     let response = paint_picker_row(ui, row_item, row_height_px, is_selected);
+                    if row_item.is_self_app {
+                        continue;
+                    }
                     if response.clicked() {
                         row_item.select_in(picker_state);
                     }
@@ -364,9 +364,34 @@ fn render_row_list(
                     }
                 }
             });
+        picker_state.last_scroll_offset_y_px = scroll_output.state.clamped_offset().y;
+        picker_state.last_viewport_height_px = scroll_output.inner_rect.height();
     });
 
     double_clicked_rule
+}
+
+fn compute_scroll_offset_for_row(
+    target_row_index: usize,
+    row_height_px: f32,
+    current_offset_y_px: f32,
+    last_viewport_height_px: f32,
+) -> Option<f32> {
+    let viewport_height_px = if last_viewport_height_px > 1.0 {
+        last_viewport_height_px
+    } else {
+        PICKER_LIST_HEIGHT_PX
+    };
+    let row_stride_px = row_height_px + ROW_GAP_Y_PX;
+    let row_top_y_px = (target_row_index as f32) * row_stride_px;
+    let row_bottom_y_px = row_top_y_px + row_height_px;
+    if row_top_y_px < current_offset_y_px {
+        return Some(row_top_y_px);
+    }
+    if row_bottom_y_px > current_offset_y_px + viewport_height_px {
+        return Some((row_bottom_y_px - viewport_height_px).max(0.0));
+    }
+    None
 }
 
 fn paint_picker_row(
@@ -376,14 +401,19 @@ fn paint_picker_row(
     is_selected: bool,
 ) -> egui::Response {
     let row_size = vec2(ui.available_width().max(120.0), row_height_px);
-    let (row_rect, response) = ui.allocate_exact_size(row_size, Sense::click());
+    let sense = if row_item.is_self_app {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (row_rect, response) = ui.allocate_exact_size(row_size, sense);
     let is_hovered = response.hovered();
-    let (fill, border) = if is_selected {
+    let (fill, border) = if row_item.is_self_app {
+        (SURFACE_PANEL, BORDER_SUBTLE)
+    } else if is_selected {
         (SURFACE_HOVER, ACCENT_PRIMARY)
     } else if is_hovered {
         (SURFACE_HOVER, BORDER_STRONG)
-    } else if row_item.is_self_app {
-        (SURFACE_PANEL, BORDER_SUBTLE)
     } else {
         (SURFACE_ELEVATED, BORDER_SUBTLE)
     };
@@ -393,9 +423,14 @@ fn paint_picker_row(
         .painter()
         .with_clip_rect(row_rect.intersect(viewport_clip));
     let radius = CornerRadius::same(CORNER_RADIUS_SM_PX);
-    let row_stroke = Stroke::new(1.0, border);
-    painter.rect(row_rect, radius, fill, row_stroke, StrokeKind::Inside);
-    if is_selected {
+    painter.rect(
+        row_rect,
+        radius,
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    if is_selected && !row_item.is_self_app {
         let bar_left_x_px = row_rect.min.x + 1.0;
         let bar_rect = Rect::from_min_max(
             pos2(bar_left_x_px, row_rect.min.y + 4.0),
@@ -420,11 +455,10 @@ fn paint_picker_row(
         TEXT_PRIMARY
     };
     let title_font = FontId::new(FONT_SIZE_BODY_PX, font_family_semibold());
-    let title_origin = pos2(left_x_px, top_y_px);
     ui.painter()
         .with_clip_rect(title_bounds.intersect(viewport_clip))
         .text(
-            title_origin,
+            pos2(left_x_px, top_y_px),
             Align2::LEFT_CENTER,
             &row_item.title,
             title_font,
@@ -432,16 +466,23 @@ fn paint_picker_row(
         );
 
     let subtitle_font = FontId::monospace(FONT_SIZE_SMALL_PX);
-    let subtitle_origin = pos2(left_x_px, bottom_y_px);
     painter.text(
-        subtitle_origin,
+        pos2(left_x_px, bottom_y_px),
         Align2::LEFT_CENTER,
         &row_item.subtitle,
         subtitle_font,
         TEXT_MUTED,
     );
 
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let cursor_icon = if row_item.is_self_app {
+        CursorIcon::NotAllowed
+    } else {
+        CursorIcon::PointingHand
+    };
+    let response = response.on_hover_cursor(cursor_icon);
+    if row_item.is_self_app {
+        return response.on_hover_text(SELF_APP_TOOLTIP);
+    }
     if let Some(tooltip_text) = row_item.hover_tooltip.as_deref() {
         return response.on_hover_text(tooltip_text);
     }
@@ -466,11 +507,17 @@ fn paint_right_badges(
     for (label_text, (fill, ink, border)) in badges {
         let galley = painter.layout_no_wrap(label_text.clone(), badge_font.clone(), *ink);
         let pill_width_px = galley.size().x + BADGE_PADDING_X_PX * 2.0;
-        let min_point = pos2(cursor_x_px - pill_width_px, center_y_px - half_height_px);
-        let max_point = pos2(cursor_x_px, center_y_px + half_height_px);
-        let pill_rect = Rect::from_min_max(min_point, max_point);
-        let stroke = Stroke::new(1.0, *border);
-        painter.rect(pill_rect, radius, *fill, stroke, StrokeKind::Inside);
+        let pill_rect = Rect::from_min_max(
+            pos2(cursor_x_px - pill_width_px, center_y_px - half_height_px),
+            pos2(cursor_x_px, center_y_px + half_height_px),
+        );
+        painter.rect(
+            pill_rect,
+            radius,
+            *fill,
+            Stroke::new(1.0, *border),
+            StrokeKind::Inside,
+        );
         let text_x_px = pill_rect.min.x + BADGE_PADDING_X_PX;
         let text_y_px = center_y_px - galley.size().y * 0.5;
         painter.galley(pos2(text_x_px, text_y_px), galley, *ink);
@@ -509,10 +556,11 @@ fn render_empty_state(
             ui.set_min_size(vec2(ui.available_width(), EMPTY_MIN_HEIGHT_PX));
             ui.vertical_centered(|ui| {
                 ui.add_space(10.0);
-                let label = RichText::new(message)
-                    .size(FONT_SIZE_BODY_PX)
-                    .color(TEXT_MUTED);
-                ui.label(label);
+                ui.label(
+                    RichText::new(message)
+                        .size(FONT_SIZE_BODY_PX)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_space(12.0);
                 let row_width_px = if has_filters { 390.0 } else { 280.0 };
                 ui.horizontal(|ui| {
@@ -522,6 +570,7 @@ fn render_empty_state(
                     }
                     if render_action_chip(ui, switch_label, false) {
                         picker_state.active_tab = alternate_tab;
+                        picker_state.last_scroll_offset_y_px = 0.0;
                     }
                     if has_filters && render_action_chip(ui, "Clear Filters", true) {
                         picker_state.is_games_only_enabled = false;
@@ -552,11 +601,17 @@ fn render_bottom_controls(
     emitted_actions: &mut Vec<TargetPickerAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        let heading = rich_semibold("Matching Strategy:", FONT_SIZE_SMALL_PX, TEXT_MUTED);
-        ui.label(heading);
+        ui.label(rich_semibold(
+            "Matching Strategy:",
+            FONT_SIZE_SMALL_PX,
+            TEXT_MUTED,
+        ));
         let mode = &mut picker_state.match_mode;
-        let persistent = "Persistent: App/Exe + Window Title";
-        ui.radio_value(mode, TargetMatchMode::PersistentAppAndTitle, persistent);
+        ui.radio_value(
+            mode,
+            TargetMatchMode::PersistentAppAndTitle,
+            "Persistent: App/Exe + Window Title",
+        );
         ui.radio_value(
             mode,
             TargetMatchMode::StrictPid,
@@ -593,196 +648,4 @@ fn render_bottom_controls(
             }
         });
     });
-}
-
-fn build_active_tab_rows<'slice>(
-    picker_state: &TargetPickerState,
-    open_windows: &'slice [ActiveWindowSnapshot],
-    running_processes: &'slice [RunningProcessEntry],
-) -> Vec<PickerRowItem<'slice>> {
-    let query_lower = picker_state.search_query.trim().to_ascii_lowercase();
-    let filter = (
-        query_lower.as_str(),
-        picker_state.is_games_only_enabled,
-        std::process::id(),
-    );
-    let mut rows: Vec<PickerRowItem<'slice>> = match picker_state.active_tab {
-        TargetPickerTab::WindowsAndGames => open_windows
-            .iter()
-            .filter_map(|window| build_window_item(window, running_processes, filter))
-            .collect(),
-        TargetPickerTab::Processes => running_processes
-            .iter()
-            .filter_map(|process| build_process_item(process, filter))
-            .collect(),
-    };
-    rows.sort_by(|left, right| left.sort_key.cmp(&right.sort_key));
-    rows
-}
-
-fn build_window_item<'slice>(
-    window: &'slice ActiveWindowSnapshot,
-    running_processes: &'slice [RunningProcessEntry],
-    (query_lower, games_only, current_pid): (&str, bool, u32),
-) -> Option<PickerRowItem<'slice>> {
-    let correlated = correlate_process_for_window(window, running_processes);
-    let steam_app_id = window
-        .extracted_steam_app_id()
-        .map(ToString::to_string)
-        .or_else(|| correlated.and_then(|entry| entry.steam_app_id.clone()));
-    let is_steam_or_proton =
-        steam_app_id.is_some() || correlated.is_some_and(|entry| entry.is_wine_or_proton);
-    let is_self_app = window.pid == Some(current_pid)
-        || window.app_id.eq_ignore_ascii_case(SELF_APP_ID_LOWER)
-        || correlated.is_some_and(|entry| is_self_process(entry, current_pid));
-    let app_lower = window.app_id.to_ascii_lowercase();
-    let is_game_candidate = !is_self_app
-        && (is_steam_or_proton
-            || app_lower.starts_with("steam_app_")
-            || app_lower == "gamescope"
-            || correlated.is_some_and(is_game_process));
-    if games_only && !is_game_candidate {
-        return None;
-    }
-
-    let pid_string = correlated
-        .map(|entry| entry.pid.to_string())
-        .or_else(|| window.pid.map(|pid| pid.to_string()))
-        .unwrap_or_else(|| "-".to_string());
-    let executable = correlated.map_or("-", |entry| entry.executable_name.as_str());
-    let steam_text = steam_app_id.as_deref().unwrap_or("");
-    let fields = [
-        window.title.as_str(),
-        window.app_id.as_str(),
-        executable,
-        &pid_string,
-        steam_text,
-    ];
-    if !matches_any_field(&fields, query_lower) {
-        return None;
-    }
-
-    let mut badges: Vec<(String, BadgePalette)> = Vec::with_capacity(3);
-    if is_self_app {
-        badges.push(("This App".to_string(), BADGE_MUTED));
-    }
-    if window.is_focused {
-        badges.push(("Focused".to_string(), BADGE_RUNNING));
-    }
-    if is_steam_or_proton {
-        badges.push(("Steam/Proton".to_string(), BADGE_ACCENT));
-    }
-
-    let app_id = if window.app_id.trim().is_empty() {
-        "none"
-    } else {
-        &window.app_id
-    };
-    let steam_suffix = steam_app_id
-        .as_deref()
-        .map_or(String::new(), |id| format!("  |  Steam: {id}"));
-    let long_title = (window.title.chars().count() > MAX_TITLE_CHARS).then(|| window.title.clone());
-    let hover_tooltip = if is_self_app {
-        Some(SELF_APP_TOOLTIP.to_string())
-    } else {
-        long_title
-    };
-    let raw_title = if window.title.trim().is_empty() {
-        "(Untitled Window)"
-    } else {
-        &window.title
-    };
-    let key_title = window.title.to_ascii_lowercase();
-    let window_pid = window.pid.unwrap_or(0);
-    let subtitle =
-        format!("app_id: {app_id}  |  exe: {executable}  |  PID: {pid_string}{steam_suffix}");
-    Some(PickerRowItem {
-        title: truncate_display_text(raw_title, MAX_TITLE_CHARS),
-        subtitle,
-        sort_key: (
-            is_self_app,
-            !is_game_candidate,
-            !window.is_focused,
-            key_title,
-            window_pid,
-        ),
-        badges,
-        is_self_app,
-        hover_tooltip,
-        source: PickerRowSource::Window(window),
-    })
-}
-
-fn build_process_item<'slice>(
-    process: &'slice RunningProcessEntry,
-    (query_lower, games_only, current_pid): (&str, bool, u32),
-) -> Option<PickerRowItem<'slice>> {
-    let is_self_app = is_self_process(process, current_pid);
-    let is_game_candidate = !is_self_app && is_game_process(process);
-    if games_only && !is_game_candidate {
-        return None;
-    }
-    let pid_string = process.pid.to_string();
-    let steam_text = process.steam_app_id.as_deref().unwrap_or("");
-    let fields = [
-        process.executable_name.as_str(),
-        process.process_name.as_str(),
-        process.command_line.as_str(),
-        &pid_string,
-        steam_text,
-    ];
-    if !matches_any_field(&fields, query_lower) {
-        return None;
-    }
-
-    let mut badges: Vec<(String, BadgePalette)> = Vec::with_capacity(3);
-    if is_self_app {
-        badges.push(("This App".to_string(), BADGE_MUTED));
-    }
-    badges.push((format!("PID {pid_string}"), BADGE_MUTED));
-    if let Some(steam_id) = &process.steam_app_id {
-        badges.push((format!("Steam {steam_id}"), BADGE_ACCENT));
-    } else if process.is_wine_or_proton {
-        badges.push(("Steam/Proton".to_string(), BADGE_ACCENT));
-    }
-
-    let command_tooltip = (!process.command_line.is_empty()).then(|| process.command_line.clone());
-    let hover_tooltip = is_self_app
-        .then(|| SELF_APP_TOOLTIP.to_string())
-        .or(command_tooltip);
-    let key_name = process.executable_name.to_ascii_lowercase();
-    let sort_key = (is_self_app, !is_game_candidate, true, key_name, process.pid);
-    Some(PickerRowItem {
-        title: truncate_display_text(&process.executable_name, MAX_TITLE_CHARS),
-        subtitle: truncate_display_text(&process.command_line, MAX_COMMAND_CHARS),
-        sort_key,
-        badges,
-        is_self_app,
-        hover_tooltip,
-        source: PickerRowSource::Process(process),
-    })
-}
-
-fn is_self_process(process: &RunningProcessEntry, current_pid: u32) -> bool {
-    process.pid == current_pid
-        || process
-            .executable_name
-            .eq_ignore_ascii_case(SELF_APP_ID_LOWER)
-        || process.process_name.eq_ignore_ascii_case(SELF_APP_ID_LOWER)
-}
-
-fn is_game_process(process: &RunningProcessEntry) -> bool {
-    process.is_wine_or_proton
-        || process.steam_app_id.is_some()
-        || process
-            .executable_name
-            .to_ascii_lowercase()
-            .ends_with(".exe")
-}
-
-fn matches_any_field(fields: &[&str], query_lower: &str) -> bool {
-    query_lower.is_empty()
-        || fields
-            .iter()
-            .any(|field| field.to_ascii_lowercase().contains(query_lower))
 }

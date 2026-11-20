@@ -1,32 +1,34 @@
 mod new_script_modal;
+mod script_row;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use clickforge_sdk::KeyCode;
 use egui::{
-    Align, Checkbox, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin,
-    PointerButton, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align, Checkbox, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 use crate::models::{
     CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptExecutionPhase, TargetScope,
-    inspect_script_validation_with_custom_blocks,
 };
 use crate::storage::AppSettings;
 use crate::ui::app::WorkbenchTab;
+use crate::ui::blueprints_modal::BlueprintsModalTab;
 use crate::ui::theme::{
     ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE,
-    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_TINT, STATUS_INFO_INK,
-    STATUS_RUNNING, STATUS_RUNNING_INK, STATUS_RUNNING_TINT, SURFACE_ELEVATED, SURFACE_HOVER,
-    SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, build_styled_button, font_family_mono_bold,
-    font_family_semibold, paint_status_dot, phase_status_color, rich_bold, rich_mono,
-    rich_mono_bold, rich_semibold, truncate_display_text,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_HEADING_PX, FONT_SIZE_SMALL_PX,
+    STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_TINT, STATUS_INFO_INK, STATUS_RUNNING,
+    STATUS_RUNNING_INK, STATUS_RUNNING_TINT, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL,
+    TEXT_MUTED, TEXT_PRIMARY, build_styled_button, font_family_mono_bold, font_family_semibold,
+    paint_status_dot, rich_bold, rich_mono, rich_mono_bold, rich_semibold,
 };
 
 pub use new_script_modal::{
     NewScriptModalState, NewScriptTemplateChoice, render_new_script_modal, script_mode_for_template,
 };
+
+use script_row::render_script_row;
 
 /// Default sidebar width in logical pixels.
 pub const SIDEBAR_DEFAULT_WIDTH_PX: f32 = 246.0;
@@ -35,11 +37,12 @@ pub const SIDEBAR_MIN_WIDTH_PX: f32 = 212.0;
 /// Maximum sidebar width in logical pixels.
 pub const SIDEBAR_MAX_WIDTH_PX: f32 = 340.0;
 
-const STATUS_DOT_RADIUS_PX: f32 = 4.0;
 const BRAND_MARK_SIZE_PX: f32 = 20.0;
-const SELECTED_BAR_WIDTH_PX: f32 = 3.0;
-const SELECTED_BAR_INSET_Y_PX: f32 = 5.0;
-const ROW_ICON_SIZE_PX: f32 = 20.0;
+const HEADER_ACTION_BUTTON_HEIGHT_PX: f32 = 32.0;
+const HEADER_ACTION_BUTTON_GAP_PX: f32 = 6.0;
+const HEADER_NEW_SCRIPT_WIDTH_RATIO: f32 = 0.54;
+const HEADER_NEW_SCRIPT_MIN_WIDTH_PX: f32 = 90.0;
+const HEADER_BLUEPRINTS_MIN_WIDTH_PX: f32 = 76.0;
 const FOOTER_RESERVED_HEIGHT_PX: f32 = 58.0;
 const FOOTER_X11_RESERVED_HEIGHT_PX: f32 = 92.0;
 const FOOTER_TOP_SPACING_PX: f32 = 4.0;
@@ -57,19 +60,17 @@ const TAB_BADGE_HEIGHT_PX: f32 = 17.0;
 const TAB_BADGE_PADDING_X_PX: f32 = 5.0;
 const TAB_LABEL_TO_BADGE_GAP_PX: f32 = 5.0;
 const TAB_INNER_RADIUS_PX: u8 = CORNER_RADIUS_PILL_PX.saturating_sub(3);
-const MAX_SCRIPT_TITLE_CHARS: usize = 16;
-const MAX_SUBTITLE_IDLE_CHARS: usize = 18;
-const MAX_SUBTITLE_HOVERED_CHARS: usize = 11;
 const ROW_HOVER_FILL: Color32 = Color32::from_rgb(0x26, 0x2C, 0x39);
 
 pub(crate) type BadgeColors = (Color32, Color32, Color32);
 
-const BADGE_RUNNING: BadgeColors = (STATUS_RUNNING_TINT, STATUS_RUNNING_INK, STATUS_RUNNING);
+pub(super) const BADGE_RUNNING: BadgeColors =
+    (STATUS_RUNNING_TINT, STATUS_RUNNING_INK, STATUS_RUNNING);
 pub(crate) const BADGE_ACCENT: BadgeColors = (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY);
-const BADGE_DANGER: BadgeColors = (STATUS_DANGER_TINT, STATUS_DANGER_INK, STATUS_DANGER);
-const BADGE_INFO: BadgeColors = (SURFACE_PANEL, STATUS_INFO_INK, BORDER_STRONG);
+pub(super) const BADGE_DANGER: BadgeColors = (STATUS_DANGER_TINT, STATUS_DANGER_INK, STATUS_DANGER);
+pub(super) const BADGE_INFO: BadgeColors = (SURFACE_PANEL, STATUS_INFO_INK, BORDER_STRONG);
 const BADGE_MUTED: BadgeColors = (SURFACE_PANEL, TEXT_MUTED, BORDER_SUBTLE);
-const BADGE_OFF: BadgeColors = (BG_CANVAS, TEXT_MUTED, BORDER_SUBTLE);
+pub(super) const BADGE_OFF: BadgeColors = (BG_CANVAS, TEXT_MUTED, BORDER_SUBTLE);
 pub(crate) const BADGE_HOVER_ACTION: BadgeColors = (SURFACE_HOVER, TEXT_PRIMARY, BORDER_STRONG);
 
 /// User actions emitted by the left script sidebar and New Script modal.
@@ -85,6 +86,7 @@ pub enum SidebarAction {
     DuplicateScript(String),
     DeleteScript(String),
     OpenNewScriptModal,
+    OpenBlueprintsModal(BlueprintsModalTab),
     CreateScript {
         name: String,
         is_selected_game_scope: bool,
@@ -99,6 +101,7 @@ pub enum SidebarAction {
 pub struct SidebarViewModel<'frame> {
     pub active_tab: WorkbenchTab,
     pub scripts: &'frame [ScriptDocument],
+    pub last_synced_scripts_by_id: &'frame HashMap<String, ScriptDocument>,
     pub custom_blocks: &'frame [CustomBlockDefinition],
     pub selected_script_id: Option<&'frame str>,
     pub dirty_script_ids: &'frame HashSet<String>,
@@ -254,16 +257,47 @@ fn render_sidebar_header(
     render_workspace_tab_switcher(ui, view_model, emitted_actions);
 
     ui.add_space(8.0);
-    let new_button = build_styled_button(
-        rich_semibold("+ New Script", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
-        SURFACE_ELEVATED,
-        BORDER_STRONG,
-        CORNER_RADIUS_SM_PX,
-        vec2(ui.available_width(), 32.0),
-    );
-    if ui.add(new_button).clicked() {
-        emitted_actions.push(SidebarAction::OpenNewScriptModal);
-    }
+    let inner_width_px = ui.available_width();
+    let new_script_width_px = ((inner_width_px - HEADER_ACTION_BUTTON_GAP_PX)
+        * HEADER_NEW_SCRIPT_WIDTH_RATIO)
+        .max(HEADER_NEW_SCRIPT_MIN_WIDTH_PX);
+    let blueprints_width_px = (inner_width_px - HEADER_ACTION_BUTTON_GAP_PX - new_script_width_px)
+        .max(HEADER_BLUEPRINTS_MIN_WIDTH_PX);
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = HEADER_ACTION_BUTTON_GAP_PX;
+        let new_button = build_styled_button(
+            rich_semibold("+ New Script", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+            SURFACE_ELEVATED,
+            BORDER_STRONG,
+            CORNER_RADIUS_SM_PX,
+            vec2(new_script_width_px, HEADER_ACTION_BUTTON_HEIGHT_PX),
+        );
+        if ui
+            .add(new_button)
+            .on_hover_text("Create a new Visual Blocks or Advanced Rust script")
+            .clicked()
+        {
+            emitted_actions.push(SidebarAction::OpenNewScriptModal);
+        }
+
+        let blueprints_button = build_styled_button(
+            rich_semibold("Blueprints", FONT_SIZE_SMALL_PX, ACCENT_PRIMARY),
+            ACCENT_PRIMARY_TINT,
+            ACCENT_PRIMARY,
+            CORNER_RADIUS_SM_PX,
+            vec2(blueprints_width_px, HEADER_ACTION_BUTTON_HEIGHT_PX),
+        );
+        if ui
+            .add(blueprints_button)
+            .on_hover_text("Browse pre-built Visual Blueprints, Starter Tiles, and Rust Snippets")
+            .clicked()
+        {
+            emitted_actions.push(SidebarAction::OpenBlueprintsModal(
+                BlueprintsModalTab::VisualBlueprints,
+            ));
+        }
+    });
 }
 
 fn render_workspace_tab_switcher(
@@ -526,210 +560,7 @@ fn render_filtered_script_group(
     }
 }
 
-fn render_script_row(
-    ui: &mut Ui,
-    script: &ScriptDocument,
-    view_model: &SidebarViewModel<'_>,
-    emitted_actions: &mut Vec<SidebarAction>,
-) {
-    let is_selected = view_model.selected_script_id == Some(script.id.as_str());
-    let is_dirty = view_model.dirty_script_ids.contains(&script.id);
-    let validation_report =
-        inspect_script_validation_with_custom_blocks(script, view_model.custom_blocks);
-    let is_valid = validation_report.is_valid();
-    let runtime_status = view_model.snapshot.status_for_script(&script.id);
-    let runtime_phase = runtime_status
-        .map(|status| status.phase)
-        .unwrap_or(ScriptExecutionPhase::Disabled);
-    let is_arm_toggle_off = script.is_enabled
-        && script.arm_toggle_key.is_some()
-        && !view_model.snapshot.is_emergency_stopped
-        && runtime_status.is_some_and(|status| {
-            status.phase == ScriptExecutionPhase::Disabled && !status.is_armed_by_toggle
-        });
-
-    let rect_memory_id = Id::unique(("sidebar_script_row_rect", script.id.as_str()));
-    let is_row_hovered = ui
-        .ctx()
-        .data(|data| data.get_temp::<Rect>(rect_memory_id))
-        .is_some_and(|previous_rect| ui.rect_contains_pointer(previous_rect));
-
-    let (fill_color, border_color) = match (is_selected, is_row_hovered) {
-        (true, _) => (SURFACE_HOVER, BORDER_STRONG),
-        (false, true) => (ROW_HOVER_FILL, BORDER_STRONG),
-        (false, false) => (SURFACE_ELEVATED, BORDER_SUBTLE),
-    };
-    let first_issue = validation_report
-        .issues
-        .first()
-        .map(|issue| issue.message.as_str())
-        .unwrap_or("Script requires setup before enabling.");
-    let mut did_click_inner = false;
-
-    let frame_response = Frame::NONE
-        .fill(fill_color)
-        .stroke(Stroke::new(1.0, border_color))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
-        .inner_margin(Margin::symmetric(9, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                paint_status_dot(ui, phase_status_color(runtime_phase), STATUS_DOT_RADIUS_PX)
-                    .on_hover_text(runtime_phase.display_label());
-                let short_name = truncate_display_text(&script.name, MAX_SCRIPT_TITLE_CHARS);
-                let title = if is_dirty {
-                    format!("{short_name} *")
-                } else {
-                    short_name
-                };
-                let title_response =
-                    ui.label(rich_semibold(title, FONT_SIZE_BODY_PX, TEXT_PRIMARY));
-                if script.name.chars().count() > MAX_SCRIPT_TITLE_CHARS {
-                    title_response.on_hover_text(&script.name);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut is_enabled = script.is_enabled;
-                    let can_toggle = is_valid || script.is_enabled;
-                    let checkbox =
-                        ui.add_enabled(can_toggle, Checkbox::without_text(&mut is_enabled));
-                    did_click_inner |= checkbox.clicked() || checkbox.changed();
-                    if checkbox.changed() {
-                        emitted_actions.push(SidebarAction::ToggleScriptEnabled {
-                            script_id: script.id.clone(),
-                            is_enabled,
-                        });
-                    }
-                    if !can_toggle {
-                        checkbox.on_disabled_hover_text(format!("Blocked: {first_issue}"));
-                    } else if !is_valid && script.is_enabled {
-                        checkbox.on_hover_text(format!(
-                            "Disable script (validation issue: {first_issue})"
-                        ));
-                    } else {
-                        checkbox.on_hover_text("Enable or disable this script in background");
-                    }
-                });
-            });
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (badge_text, badge_colors) = phase_badge_spec(
-                    runtime_phase,
-                    is_valid,
-                    script.is_enabled && view_model.snapshot.is_emergency_stopped,
-                    is_arm_toggle_off,
-                );
-                render_mono_badge(
-                    ui,
-                    badge_text,
-                    10.0,
-                    CORNER_RADIUS_SM_PX,
-                    Margin::symmetric(5, 1),
-                    badge_colors,
-                );
-                let max_chars = if is_row_hovered {
-                    MAX_SUBTITLE_HOVERED_CHARS
-                } else {
-                    MAX_SUBTITLE_IDLE_CHARS
-                };
-                let raw_subtitle = match &script.target_scope {
-                    TargetScope::Global => script.mode.display_label().to_string(),
-                    TargetScope::SelectedGame(_) => script.target_scope.display_label(),
-                };
-                ui.label(
-                    RichText::new(truncate_display_text(&raw_subtitle, max_chars))
-                        .size(FONT_SIZE_SMALL_PX)
-                        .color(TEXT_MUTED),
-                );
-                if is_row_hovered {
-                    did_click_inner |= render_row_hover_actions(ui, &script.id, emitted_actions);
-                }
-            });
-        });
-
-    let row_rect = frame_response.response.rect;
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(rect_memory_id, row_rect));
-
-    if is_selected {
-        let bar_min = pos2(
-            row_rect.left() + 1.0,
-            row_rect.top() + SELECTED_BAR_INSET_Y_PX,
-        );
-        let bar_max = pos2(
-            bar_min.x + SELECTED_BAR_WIDTH_PX,
-            row_rect.bottom() - SELECTED_BAR_INSET_Y_PX,
-        );
-        ui.painter().rect_filled(
-            Rect::from_min_max(bar_min, bar_max),
-            CornerRadius::same(2),
-            ACCENT_PRIMARY,
-        );
-    }
-
-    if ui.rect_contains_pointer(row_rect) && !did_click_inner {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        let (is_double_clicked, is_single_clicked) = ui.ctx().input(|input| {
-            (
-                input.pointer.button_double_clicked(PointerButton::Primary),
-                input.pointer.primary_clicked(),
-            )
-        });
-        if is_double_clicked {
-            emitted_actions.push(SidebarAction::OpenScriptInEditor(script.id.clone()));
-        } else if is_single_clicked {
-            emitted_actions.push(SidebarAction::SelectScript(script.id.clone()));
-        }
-    }
-}
-
-fn render_row_hover_actions(
-    ui: &mut Ui,
-    script_id: &str,
-    emitted_actions: &mut Vec<SidebarAction>,
-) -> bool {
-    let mut did_click = false;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if render_row_icon_button(ui, true, BADGE_DANGER, "Delete script (5 s Undo)") {
-            did_click = true;
-            emitted_actions.push(SidebarAction::DeleteScript(script_id.to_string()));
-        }
-        if render_row_icon_button(ui, false, BADGE_HOVER_ACTION, "Duplicate script") {
-            did_click = true;
-            emitted_actions.push(SidebarAction::DuplicateScript(script_id.to_string()));
-        }
-    });
-    did_click
-}
-
-fn phase_badge_spec(
-    phase: ScriptExecutionPhase,
-    is_valid: bool,
-    is_emergency_stopped: bool,
-    is_arm_toggle_off: bool,
-) -> (&'static str, BadgeColors) {
-    if is_emergency_stopped {
-        return ("STOP", BADGE_DANGER);
-    }
-    if !is_valid {
-        return ("SETUP", BADGE_ACCENT);
-    }
-    if is_arm_toggle_off {
-        return ("ARM OFF", BADGE_ACCENT);
-    }
-    match phase {
-        ScriptExecutionPhase::Running => ("RUN", BADGE_RUNNING),
-        ScriptExecutionPhase::Armed => ("ARMED", BADGE_RUNNING),
-        ScriptExecutionPhase::WaitingForFocus => ("WAIT", BADGE_ACCENT),
-        ScriptExecutionPhase::Compiling => ("BUILD", BADGE_INFO),
-        ScriptExecutionPhase::StoppedByKillSwitch => ("STOP", BADGE_DANGER),
-        ScriptExecutionPhase::Error => ("ERR", BADGE_DANGER),
-        ScriptExecutionPhase::Disabled => ("OFF", BADGE_OFF),
-    }
-}
-
-fn render_mono_badge(
+pub(super) fn render_mono_badge(
     ui: &mut Ui,
     text: &str,
     font_size_px: f32,
@@ -744,51 +575,4 @@ fn render_mono_badge(
         .inner_margin(margin)
         .show(ui, |ui| ui.label(rich_mono_bold(text, font_size_px, ink)))
         .response
-}
-
-fn render_row_icon_button(
-    ui: &mut Ui,
-    is_delete_icon: bool,
-    (hover_fill, hover_ink, hover_border): BadgeColors,
-    tooltip: &str,
-) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ROW_ICON_SIZE_PX, ROW_ICON_SIZE_PX), Sense::click());
-    let (bg_fill, border, icon_color) = if response.hovered() {
-        (hover_fill, hover_border, hover_ink)
-    } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT, TEXT_MUTED)
-    };
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(CORNER_RADIUS_SM_PX),
-        bg_fill,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-    let center = rect.center();
-    let stroke = Stroke::new(1.2, icon_color);
-    if is_delete_icon {
-        let (center_x_px, center_y_px) = (center.x, center.y);
-        let lid_segment = [
-            pos2(center_x_px - 5.0, center_y_px - 3.5),
-            pos2(center_x_px + 5.0, center_y_px - 3.5),
-        ];
-        let handle_segment = [
-            pos2(center_x_px - 2.0, center_y_px - 5.2),
-            pos2(center_x_px + 2.0, center_y_px - 5.2),
-        ];
-        painter.line_segment(lid_segment, stroke);
-        painter.line_segment(handle_segment, stroke);
-        let body = Rect::from_center_size(pos2(center_x_px, center_y_px + 1.0), vec2(7.6, 8.0));
-        painter.rect_stroke(body, CornerRadius::same(1), stroke, StrokeKind::Inside);
-    } else {
-        let back = Rect::from_center_size(pos2(center.x - 1.5, center.y - 1.5), vec2(7.0, 7.0));
-        let front = Rect::from_center_size(pos2(center.x + 1.5, center.y + 1.5), vec2(7.0, 7.0));
-        painter.rect_stroke(back, CornerRadius::same(1), stroke, StrokeKind::Inside);
-        painter.rect_filled(front, CornerRadius::same(1), bg_fill);
-        painter.rect_stroke(front, CornerRadius::same(1), stroke, StrokeKind::Inside);
-    }
-    response.on_hover_text(tooltip).clicked()
 }

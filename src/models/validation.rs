@@ -5,17 +5,19 @@ use thiserror::Error;
 use crate::models::blocks::{
     BlockId, ConditionExpr, MAX_TRIGGER_AND_INPUTS, StatementBlock, StatementKind,
 };
-use crate::models::custom_blocks::{
-    CustomBlockDefinition, MAX_CUSTOM_BLOCK_CALL_DEPTH, lookup_custom_block,
-};
+use crate::models::custom_blocks::CustomBlockDefinition;
 use crate::models::script::{ScriptDocument, ScriptMode};
 use crate::models::target::TargetScope;
+use crate::models::validation_custom::validate_custom_block_call;
 
 /// Maximum script name length in Unicode scalar values.
 pub const MAX_SCRIPT_NAME_CHARS: usize = 120;
 
 /// Maximum allowed control-flow nesting depth inside a Visual Block program.
 pub const MAX_BLOCK_NESTING_DEPTH: usize = 16;
+
+/// Maximum allowed boolean condition tree nesting depth inside a condition expression.
+pub const MAX_CONDITION_TREE_DEPTH: usize = 4;
 
 /// Maximum allowed total statement blocks inside a single Visual Block program.
 pub const MAX_BLOCKS_PER_SCRIPT: usize = 500;
@@ -57,6 +59,8 @@ pub enum ValidationIssueCode {
     ExcessiveBlockNesting,
     TooManyBlocks,
     TooManyTriggerInputs,
+    DuplicateTriggerInput,
+    ConditionNestingTooDeep,
     EmptyRustSource,
     RustSourceTooLarge,
     TypeTextTooLong,
@@ -98,7 +102,7 @@ impl ValidationReport {
             .collect()
     }
 
-    fn push_issue(
+    pub(crate) fn push_issue(
         &mut self,
         code: ValidationIssueCode,
         block_id: Option<BlockId>,
@@ -328,6 +332,7 @@ fn validate_visual_program(
             ),
         );
     }
+    validate_trigger_inputs_unique(&script.visual_program.trigger.all_trigger_inputs(), report);
     let block_count = script.visual_program.total_block_count();
     if block_count > MAX_BLOCKS_PER_SCRIPT {
         report.push_issue(
@@ -356,7 +361,29 @@ fn validate_visual_program(
     );
 }
 
-fn validate_statement_slice_with_options(
+fn validate_trigger_inputs_unique(combined_inputs: &[InputTrigger], report: &mut ValidationReport) {
+    let mut seen_inputs: Vec<InputTrigger> = Vec::with_capacity(combined_inputs.len());
+    let mut reported_duplicates: Vec<InputTrigger> = Vec::new();
+    for trigger_input in combined_inputs {
+        if seen_inputs.contains(trigger_input) {
+            if !reported_duplicates.contains(trigger_input) {
+                reported_duplicates.push(*trigger_input);
+                report.push_issue(
+                    ValidationIssueCode::DuplicateTriggerInput,
+                    None,
+                    format!(
+                        "Trigger chord lists '{}' more than once; remove duplicate trigger inputs.",
+                        trigger_input.display_label()
+                    ),
+                );
+            }
+            continue;
+        }
+        seen_inputs.push(*trigger_input);
+    }
+}
+
+pub(crate) fn validate_statement_slice_with_options(
     statements: &[StatementBlock],
     override_block_id: Option<BlockId>,
     custom_context: Option<(Option<KeyCode>, &[CustomBlockDefinition])>,
@@ -546,138 +573,6 @@ fn validate_single_statement(
     }
 }
 
-fn validate_custom_block_call(
-    custom_block_id: &str,
-    cached_name: &str,
-    calling_block_id: Option<BlockId>,
-    kill_switch_key: Option<KeyCode>,
-    custom_blocks: &[CustomBlockDefinition],
-    report: &mut ValidationReport,
-) {
-    let Some(root_definition) = lookup_custom_block(custom_blocks, custom_block_id) else {
-        let display_label = if cached_name.trim().is_empty() {
-            custom_block_id
-        } else {
-            cached_name
-        };
-        report.push_issue(
-            ValidationIssueCode::MissingCustomBlock,
-            calling_block_id,
-            format!("Custom tile '{display_label}' ({custom_block_id}) was not found."),
-        );
-        return;
-    };
-
-    let mut active_call_stack: Vec<&str> = Vec::with_capacity(MAX_CUSTOM_BLOCK_CALL_DEPTH);
-    let mut checked_tile_ids: Vec<&str> = Vec::new();
-    active_call_stack.push(root_definition.id.as_str());
-    validate_resolved_custom_block_tree(
-        root_definition,
-        calling_block_id,
-        kill_switch_key,
-        custom_blocks,
-        &mut active_call_stack,
-        &mut checked_tile_ids,
-        report,
-    );
-}
-
-fn validate_resolved_custom_block_tree<'library>(
-    definition: &'library CustomBlockDefinition,
-    calling_block_id: Option<BlockId>,
-    kill_switch_key: Option<KeyCode>,
-    custom_blocks: &'library [CustomBlockDefinition],
-    active_call_stack: &mut Vec<&'library str>,
-    checked_tile_ids: &mut Vec<&'library str>,
-    report: &mut ValidationReport,
-) {
-    if !checked_tile_ids.contains(&definition.id.as_str()) {
-        checked_tile_ids.push(definition.id.as_str());
-        validate_custom_tile_safety(definition, calling_block_id, kill_switch_key, report);
-    }
-
-    for nested_id in definition.referenced_custom_block_ids() {
-        if active_call_stack.contains(&nested_id.as_str()) {
-            report.push_issue(
-                ValidationIssueCode::CyclicCustomBlock,
-                calling_block_id,
-                format!(
-                    "Custom tile '{}' contains cyclic recursion involving '{nested_id}'.",
-                    definition.name
-                ),
-            );
-            continue;
-        }
-        if active_call_stack.len() >= MAX_CUSTOM_BLOCK_CALL_DEPTH {
-            report.push_issue(
-                ValidationIssueCode::CyclicCustomBlock,
-                calling_block_id,
-                format!(
-                    "Custom tile '{}' exceeds maximum nesting depth of {MAX_CUSTOM_BLOCK_CALL_DEPTH}.",
-                    definition.name
-                ),
-            );
-            continue;
-        }
-        let Some(nested_definition) = lookup_custom_block(custom_blocks, &nested_id) else {
-            report.push_issue(
-                ValidationIssueCode::MissingCustomBlock,
-                calling_block_id,
-                format!(
-                    "Custom tile '{}' references missing custom tile '{nested_id}'.",
-                    definition.name
-                ),
-            );
-            continue;
-        };
-        active_call_stack.push(nested_definition.id.as_str());
-        validate_resolved_custom_block_tree(
-            nested_definition,
-            calling_block_id,
-            kill_switch_key,
-            custom_blocks,
-            active_call_stack,
-            checked_tile_ids,
-            report,
-        );
-        active_call_stack.pop();
-    }
-}
-
-fn validate_custom_tile_safety(
-    definition: &CustomBlockDefinition,
-    calling_block_id: Option<BlockId>,
-    kill_switch_key: Option<KeyCode>,
-    report: &mut ValidationReport,
-) {
-    validate_statement_slice_with_options(&definition.statements, calling_block_id, None, report);
-    let Some(kill_key) = kill_switch_key else {
-        return;
-    };
-    if definition.collect_emitted_keys().contains(&kill_key) {
-        report.push_issue(
-            ValidationIssueCode::KillSwitchCollision,
-            calling_block_id,
-            format!(
-                "Hard Kill-Switch key ({}) collides with a key emitted inside custom tile '{}'.",
-                kill_key.display_label(),
-                definition.name
-            ),
-        );
-    }
-    if definition.collect_condition_keys().contains(&kill_key) {
-        report.push_issue(
-            ValidationIssueCode::KillSwitchCollision,
-            calling_block_id,
-            format!(
-                "Hard Kill-Switch key ({}) collides with an input checked inside custom tile '{}'.",
-                kill_key.display_label(),
-                definition.name
-            ),
-        );
-    }
-}
-
 fn validate_gaussian_wait_block(
     base_delay_ms: u64,
     min_offset_ms: f64,
@@ -736,6 +631,25 @@ fn validate_condition(
     block_id: Option<BlockId>,
     report: &mut ValidationReport,
 ) {
+    validate_condition_at_depth(condition, 0, block_id, report);
+}
+
+fn validate_condition_at_depth(
+    condition: &ConditionExpr,
+    current_depth: usize,
+    block_id: Option<BlockId>,
+    report: &mut ValidationReport,
+) {
+    if current_depth > MAX_CONDITION_TREE_DEPTH {
+        report.push_issue(
+            ValidationIssueCode::ConditionNestingTooDeep,
+            block_id,
+            format!(
+                "Condition nesting depth exceeds maximum allowed depth of {MAX_CONDITION_TREE_DEPTH}."
+            ),
+        );
+        return;
+    }
     match condition {
         ConditionExpr::IsInputPressed { .. } => {}
         ConditionExpr::RandomChance { chance_percent } => {
@@ -753,7 +667,12 @@ fn validate_condition(
             ..
         } => validate_variable_mutation(variable_name, *target_value, block_id, report),
         ConditionExpr::Not { inner_condition } => {
-            validate_condition(inner_condition, block_id, report);
+            validate_condition_at_depth(
+                inner_condition,
+                current_depth.saturating_add(1),
+                block_id,
+                report,
+            );
         }
         ConditionExpr::And {
             left_condition,
@@ -763,8 +682,9 @@ fn validate_condition(
             left_condition,
             right_condition,
         } => {
-            validate_condition(left_condition, block_id, report);
-            validate_condition(right_condition, block_id, report);
+            let next_depth = current_depth.saturating_add(1);
+            validate_condition_at_depth(left_condition, next_depth, block_id, report);
+            validate_condition_at_depth(right_condition, next_depth, block_id, report);
         }
     }
 }

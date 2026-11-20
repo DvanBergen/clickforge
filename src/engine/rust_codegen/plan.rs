@@ -28,6 +28,7 @@ pub(super) struct ResolvedCustomTile<'library> {
 
 pub(super) struct CustomCodegenPlan<'library> {
     pub(super) ordered_tiles: Vec<ResolvedCustomTile<'library>>,
+    pub(super) uses_tile_flow: bool,
     index_by_id: HashMap<&'library str, usize>,
 }
 
@@ -38,6 +39,7 @@ impl<'library> CustomCodegenPlan<'library> {
     ) -> Self {
         let mut plan = Self {
             ordered_tiles: Vec::new(),
+            uses_tile_flow: false,
             index_by_id: HashMap::new(),
         };
         let mut used_function_names = HashSet::new();
@@ -50,6 +52,10 @@ impl<'library> CustomCodegenPlan<'library> {
             &mut active_stack,
         );
         plan.propagate_variable_usage();
+        plan.uses_tile_flow = plan
+            .ordered_tiles
+            .iter()
+            .any(|tile| slice_contains_break_or_stop(&tile.definition.statements));
         plan
     }
 
@@ -345,6 +351,23 @@ pub(super) fn slice_ends_with_terminator(statements: &[StatementBlock]) -> bool 
         statements.last().map(|block| &block.kind),
         Some(StatementKind::BreakLoop | StatementKind::StopScript)
     )
+}
+
+fn slice_contains_break_or_stop(statements: &[StatementBlock]) -> bool {
+    statements.iter().any(|block| match &block.kind {
+        StatementKind::BreakLoop | StatementKind::StopScript => true,
+        StatementKind::IfThen { then_blocks, .. } => slice_contains_break_or_stop(then_blocks),
+        StatementKind::IfThenElse {
+            then_blocks,
+            else_blocks,
+            ..
+        } => slice_contains_break_or_stop(then_blocks) || slice_contains_break_or_stop(else_blocks),
+        StatementKind::WhileCondition { body_blocks, .. }
+        | StatementKind::RepeatCount { body_blocks, .. } => {
+            slice_contains_break_or_stop(body_blocks)
+        }
+        _ => false,
+    })
 }
 
 fn allocate_unique_tile_function_name(

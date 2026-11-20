@@ -9,6 +9,7 @@ use egui::{
     Sense, Stroke, TextEdit, TextStyle, Ui, style::WidgetVisuals, vec2,
 };
 
+use crate::models::validation::MAX_WAIT_DELAY_MS;
 use crate::models::{BlockId, CustomBlockDefinition, StatementKind, lookup_custom_block};
 use crate::ui::theme::{
     ACCENT_PRIMARY, BORDER_STRONG, BlockVisualColors, CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX,
@@ -23,6 +24,9 @@ use condition_editor::render_condition_editor;
 use key_picker::{render_key_code_picker, render_mouse_button_combo};
 
 pub(super) const VARIABLE_INPUT_WIDTH_PX: f32 = 88.0;
+pub(super) const MIN_VARIABLE_VALUE: f64 = -1_000_000_000.0;
+pub(super) const MAX_VARIABLE_VALUE: f64 = 1_000_000_000.0;
+const MAX_GAUSSIAN_STD_DEV_MS: f64 = 100_000.0;
 const TYPE_TEXT_WIDTH_PX: f32 = 148.0;
 const PILL_TEXT_SIZE_PX: f32 = 12.5;
 const BLOCK_LABEL_SIZE_PX: f32 = 13.5;
@@ -300,7 +304,7 @@ pub(crate) fn render_leaf_block_sentence(
         }
         StatementKind::WaitFixed { delay_ms } => {
             render_lead_verb(ui, "Wait", visual_colors);
-            let did_change = render_u64_pill(ui, delay_ms, 0..=600_000);
+            let did_change = render_u64_pill(ui, delay_ms, 0..=MAX_WAIT_DELAY_MS);
             render_muted_word(ui, "ms", visual_colors);
             did_change
         }
@@ -309,9 +313,9 @@ pub(crate) fn render_leaf_block_sentence(
             max_delay_ms,
         } => {
             render_lead_verb(ui, "Wait", visual_colors);
-            let mut did_change = render_u64_pill(ui, min_delay_ms, 0..=600_000);
+            let mut did_change = render_u64_pill(ui, min_delay_ms, 0..=MAX_WAIT_DELAY_MS);
             render_muted_word(ui, "..", visual_colors);
-            did_change |= render_u64_pill(ui, max_delay_ms, 0..=600_000);
+            did_change |= render_u64_pill(ui, max_delay_ms, 0..=MAX_WAIT_DELAY_MS);
             render_muted_word(ui, "ms", visual_colors);
             did_change
         }
@@ -495,13 +499,19 @@ pub(super) fn render_f64_pill(
     speed: f64,
     max_decimals: usize,
 ) -> bool {
-    ui.add(
-        DragValue::new(value)
-            .speed(speed)
-            .range(bounds)
-            .max_decimals(max_decimals),
-    )
-    .changed()
+    let mut did_change = ui
+        .add(
+            DragValue::new(value)
+                .speed(speed)
+                .range(bounds.clone())
+                .max_decimals(max_decimals),
+        )
+        .changed();
+    if !value.is_finite() {
+        *value = 0.0_f64.clamp(*bounds.start(), *bounds.end());
+        did_change = true;
+    }
+    did_change
 }
 
 pub(super) fn render_mono_text_pill(
@@ -531,17 +541,24 @@ fn render_gaussian_wait_sentence(
     std_dev_ms: &mut f64,
     visual_colors: BlockVisualColors,
 ) -> bool {
+    let max_wait_f64_ms = MAX_WAIT_DELAY_MS as f64;
     let mut did_change = false;
     render_lead_verb(ui, "Wait", visual_colors);
-    did_change |= render_u64_pill(ui, base_delay_ms, 0..=600_000);
+    did_change |= render_u64_pill(ui, base_delay_ms, 0..=MAX_WAIT_DELAY_MS);
     render_muted_word(ui, "ms  + Gaussian", visual_colors);
-    did_change |= render_f64_pill(ui, min_offset_ms, 0.0..=600_000.0, 0.5, 1);
+    did_change |= render_f64_pill(ui, min_offset_ms, 0.0..=max_wait_f64_ms, 0.5, 1);
     render_muted_word(ui, "..", visual_colors);
-    did_change |= render_f64_pill(ui, max_offset_ms, 0.0..=600_000.0, 0.5, 1);
+    did_change |= render_f64_pill(ui, max_offset_ms, 0.0..=max_wait_f64_ms, 0.5, 1);
     render_muted_word(ui, "ms", visual_colors);
 
-    let is_valid =
-        GaussianRangeMs::new(*min_offset_ms, *max_offset_ms, *mean_offset_ms, *std_dev_ms).is_ok();
+    let is_valid = validate_gaussian_wait_preview(
+        *base_delay_ms,
+        *min_offset_ms,
+        *max_offset_ms,
+        *mean_offset_ms,
+        *std_dev_ms,
+    )
+    .is_ok();
     let summary_label = format!(
         "μ {} / σ {} ▾",
         format_compact_number(*mean_offset_ms),
@@ -574,8 +591,8 @@ fn render_gaussian_wait_sentence(
             did_change |= render_gaussian_distribution_popover(
                 ui,
                 *base_delay_ms,
-                *min_offset_ms,
-                *max_offset_ms,
+                min_offset_ms,
+                max_offset_ms,
                 mean_offset_ms,
                 std_dev_ms,
             );
@@ -583,14 +600,34 @@ fn render_gaussian_wait_sentence(
     did_change
 }
 
-fn render_gaussian_distribution_popover(
-    ui: &mut Ui,
+fn validate_gaussian_wait_preview(
     base_delay_ms: u64,
     min_offset_ms: f64,
     max_offset_ms: f64,
+    mean_offset_ms: f64,
+    std_dev_ms: f64,
+) -> Result<(), String> {
+    GaussianRangeMs::new(min_offset_ms, max_offset_ms, mean_offset_ms, std_dev_ms)
+        .map_err(|validation_error| validation_error.to_string())?;
+    let max_total_ms = base_delay_ms.saturating_add(max_offset_ms.ceil().max(0.0) as u64);
+    let max_total_f64_ms = (base_delay_ms as f64) + max_offset_ms;
+    if max_total_ms > MAX_WAIT_DELAY_MS || max_total_f64_ms > (MAX_WAIT_DELAY_MS as f64) {
+        return Err(format!(
+            "Base wait plus max offset ({max_total_ms} ms) exceeds {MAX_WAIT_DELAY_MS} ms limit."
+        ));
+    }
+    Ok(())
+}
+
+fn render_gaussian_distribution_popover(
+    ui: &mut Ui,
+    base_delay_ms: u64,
+    min_offset_ms: &mut f64,
+    max_offset_ms: &mut f64,
     mean_offset_ms: &mut f64,
     std_dev_ms: &mut f64,
 ) -> bool {
+    let max_wait_f64_ms = MAX_WAIT_DELAY_MS as f64;
     ui.style_mut().drag_value_text_style = TextStyle::Monospace;
     let mut did_change = false;
     ui.label(rich_semibold(
@@ -599,28 +636,72 @@ fn render_gaussian_distribution_popover(
         TEXT_PRIMARY,
     ));
     ui.add_space(4.0);
-    did_change |= render_popover_ms_row(ui, "Mean Offset", mean_offset_ms, 0.0..=600_000.0, 0.5, 1);
-    did_change |= render_popover_ms_row(ui, "Std-Dev (σ)", std_dev_ms, 0.0..=100_000.0, 0.1, 2);
+    did_change |= render_popover_ms_row(
+        ui,
+        "Mean Offset",
+        mean_offset_ms,
+        0.0..=max_wait_f64_ms,
+        0.5,
+        1,
+    );
+    did_change |= render_popover_ms_row(
+        ui,
+        "Std-Dev (σ)",
+        std_dev_ms,
+        0.0..=MAX_GAUSSIAN_STD_DEV_MS,
+        0.1,
+        2,
+    );
     ui.add_space(6.0);
 
-    match GaussianRangeMs::new(min_offset_ms, max_offset_ms, *mean_offset_ms, *std_dev_ms) {
-        Ok(_) => {
+    match validate_gaussian_wait_preview(
+        base_delay_ms,
+        *min_offset_ms,
+        *max_offset_ms,
+        *mean_offset_ms,
+        *std_dev_ms,
+    ) {
+        Ok(()) => {
             let base_ms = base_delay_ms as f64;
             let text = format!(
                 "Total: {}..{} ms (μ {} ms)",
-                format_compact_number(base_ms + min_offset_ms),
-                format_compact_number(base_ms + max_offset_ms),
+                format_compact_number(base_ms + *min_offset_ms),
+                format_compact_number(base_ms + *max_offset_ms),
                 format_compact_number(base_ms + *mean_offset_ms),
             );
             ui.label(rich_mono_bold(text, FONT_SIZE_SMALL_PX, STATUS_RUNNING_INK));
         }
         Err(validation_error) => {
             ui.label(rich_semibold(
-                validation_error.to_string(),
+                validation_error,
                 FONT_SIZE_SMALL_PX,
                 STATUS_DANGER_INK,
             ));
-            if min_offset_ms <= max_offset_ms {
+            if *min_offset_ms > *max_offset_ms {
+                ui.add_space(4.0);
+                let swap_button = Button::new(rich_semibold(
+                    "Swap Min / Max",
+                    FONT_SIZE_SMALL_PX,
+                    TEXT_PRIMARY,
+                ))
+                .fill(SURFACE_HOVER)
+                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
+                if ui.add(swap_button).clicked() {
+                    std::mem::swap(min_offset_ms, max_offset_ms);
+                    if *mean_offset_ms < *min_offset_ms || *mean_offset_ms > *max_offset_ms {
+                        *mean_offset_ms = (*min_offset_ms + *max_offset_ms) * 0.5;
+                    }
+                    did_change = true;
+                }
+            } else if GaussianRangeMs::new(
+                *min_offset_ms,
+                *max_offset_ms,
+                *mean_offset_ms,
+                *std_dev_ms,
+            )
+            .is_err()
+            {
                 ui.add_space(4.0);
                 let center_button = Button::new(rich_semibold(
                     "Auto-Center Mean",
@@ -631,7 +712,7 @@ fn render_gaussian_distribution_popover(
                 .stroke(Stroke::new(1.0, BORDER_STRONG))
                 .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
                 if ui.add(center_button).clicked() {
-                    *mean_offset_ms = (min_offset_ms + max_offset_ms) * 0.5;
+                    *mean_offset_ms = (*min_offset_ms + *max_offset_ms) * 0.5;
                     did_change = true;
                 }
             }
@@ -670,9 +751,13 @@ fn render_variable_sentence(
     render_lead_verb(ui, lead_verb, visual_colors);
     let mut did_change = render_mono_text_pill(ui, variable_name, VARIABLE_INPUT_WIDTH_PX, "name");
     render_muted_word(ui, preposition, visual_colors);
-    did_change |= ui
-        .add(DragValue::new(numeric_value).speed(0.5).max_decimals(2))
-        .changed();
+    did_change |= render_f64_pill(
+        ui,
+        numeric_value,
+        MIN_VARIABLE_VALUE..=MAX_VARIABLE_VALUE,
+        0.5,
+        2,
+    );
     did_change
 }
 
@@ -682,5 +767,18 @@ fn format_compact_number(value: f64) -> String {
         format!("{rounded:.0}")
     } else {
         format!("{rounded:.1}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaussian_preview_validation_rejects_total_over_max_wait_limit() {
+        assert!(validate_gaussian_wait_preview(500_000, 10.0, 100_000.0, 50_000.0, 5.0).is_ok());
+        assert!(validate_gaussian_wait_preview(500_000, 10.0, 100_001.0, 50_000.0, 5.0).is_err());
+        assert!(validate_gaussian_wait_preview(600_000, 0.0, 0.1, 0.0, 1.0).is_err());
+        assert!(validate_gaussian_wait_preview(45, 30.0, 10.0, 20.0, 2.0).is_err());
     }
 }

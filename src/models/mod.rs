@@ -1,14 +1,21 @@
 mod block_tree;
 pub mod blocks;
+pub mod blueprints;
+pub mod blueprints_rust;
 pub mod custom_blocks;
 pub mod runtime_contracts;
 pub mod script;
 pub mod target;
 pub mod validation;
+mod validation_custom;
 
 pub use blocks::{
     BlockCategory, BlockId, BlockSlotTarget, ComparisonOperator, ConditionExpr,
     MAX_TRIGGER_AND_INPUTS, StatementBlock, StatementKind, TriggerBlock, VisualProgram,
+};
+pub use blueprints::{
+    BlueprintCategory, RustCodeSnippet, StarterCustomTileSpec, VisualScriptBlueprint,
+    all_rust_code_snippets, all_starter_custom_tiles, all_visual_script_blueprints,
 };
 pub use custom_blocks::{
     CustomBlockColor, CustomBlockDefinition, MAX_CUSTOM_BLOCK_CALL_DEPTH,
@@ -29,7 +36,7 @@ pub use target::{
     correlate_process_for_window,
 };
 pub use validation::{
-    ValidationError, ValidationIssue, ValidationIssueCode, ValidationReport,
-    inspect_script_validation, inspect_script_validation_with_custom_blocks,
+    MAX_CONDITION_TREE_DEPTH, ValidationError, ValidationIssue, ValidationIssueCode,
+    ValidationReport, inspect_script_validation, inspect_script_validation_with_custom_blocks,
     validate_script_for_persistence_and_execution, validate_script_with_custom_blocks,
 };

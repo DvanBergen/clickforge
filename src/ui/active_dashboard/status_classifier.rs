@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use egui::Color32;
 
 use crate::models::{
@@ -12,7 +14,7 @@ use crate::ui::theme::{
 
 pub(crate) const DEFAULT_UINPUT_OFFLINE_HINT: &str = "Unable to open /dev/uinput. Run 'sudo modprobe uinput' or 'sudo scripts/install_udev_rules.sh', then restart ClickForge.";
 pub(crate) const SELF_WINDOW_PAUSE_NOTE: &str =
-    "Paused automatically while pointer or focus is inside ClickForge.";
+    "All scripts and Trigger Grab pause automatically while pointer or focus is inside ClickForge.";
 pub(crate) const MAX_FOCUSED_TITLE_CHARS: usize = 42;
 const MAX_ERROR_DETAIL_CHARS: usize = 160;
 
@@ -89,18 +91,37 @@ pub(crate) struct GlobalEngineSummary {
     pub enabled_count: usize,
 }
 
+/// Returns the script document currently active in the coordinator when an enabled script has unsaved edits.
+pub(crate) fn resolve_effective_live_script<'script>(
+    draft_script: &'script ScriptDocument,
+    live_synced_script: Option<&'script ScriptDocument>,
+    is_dirty: bool,
+) -> &'script ScriptDocument {
+    if draft_script.is_enabled && is_dirty {
+        return live_synced_script.unwrap_or(draft_script);
+    }
+    draft_script
+}
+
 /// Classifies a script's live runtime status into labels, palette tokens, and a plain-English reason.
+///
+/// Live execution phases (`Running`, `Armed`, `Compiling`, `Error`, `WaitingForFocus`) are evaluated
+/// before draft validation so unsaved invalid edits never mask an actively running script as `SETUP NEEDED`.
 pub(crate) fn classify_script_live_status(
-    script: &ScriptDocument,
-    validation_report: &ValidationReport,
+    draft_script: &ScriptDocument,
+    live_synced_script: Option<&ScriptDocument>,
+    is_dirty: bool,
+    draft_validation_report: &ValidationReport,
     snapshot: &CoordinatorSnapshot,
 ) -> ScriptLiveStatusInfo {
-    let runtime_status = snapshot.status_for_script(&script.id);
+    let effective_live_script =
+        resolve_effective_live_script(draft_script, live_synced_script, is_dirty);
+    let runtime_status = snapshot.status_for_script(&draft_script.id);
     let phase = runtime_status
         .map(|status| status.phase)
         .unwrap_or(ScriptExecutionPhase::Disabled);
 
-    if (snapshot.is_emergency_stopped && script.is_enabled)
+    if (snapshot.is_emergency_stopped && draft_script.is_enabled)
         || phase == ScriptExecutionPhase::StoppedByKillSwitch
     {
         return ScriptLiveStatusInfo::from_palette(
@@ -112,18 +133,21 @@ pub(crate) fn classify_script_live_status(
         );
     }
 
-    if !validation_report.is_valid() {
-        let first_issue = validation_report
-            .issues
-            .first()
-            .map(|issue| issue.message.clone())
-            .unwrap_or_else(|| "Complete script setup in Editor before enabling.".to_string());
+    if phase == ScriptExecutionPhase::Running {
+        return classify_running_status(runtime_status);
+    }
+
+    if phase == ScriptExecutionPhase::Armed {
         return ScriptLiveStatusInfo::from_palette(
-            "SETUP NEEDED",
-            "SETUP",
-            PALETTE_WARNING,
-            first_issue,
-            false,
+            "ARMED & READY",
+            "ARMED",
+            PALETTE_RUNNING,
+            build_armed_explanation(
+                effective_live_script,
+                runtime_status,
+                snapshot.input_status.is_uinput_ready,
+            ),
+            true,
         );
     }
 
@@ -138,27 +162,35 @@ pub(crate) fn classify_script_live_status(
     }
 
     if phase == ScriptExecutionPhase::Error {
-        let card_label = if script.mode == ScriptMode::AdvancedRust {
-            "COMPILE ERROR"
-        } else {
-            "ERROR"
-        };
-        let detail = runtime_status
-            .and_then(|status| status.last_error.as_deref())
-            .map(|error_text| truncate_display_text(error_text, MAX_ERROR_DETAIL_CHARS))
-            .unwrap_or_else(|| {
-                "Script stopped with an error. Inspect Telemetry logs for details.".to_string()
-            });
-        return ScriptLiveStatusInfo::from_palette(
-            card_label,
-            "ERROR",
-            PALETTE_DANGER,
-            detail,
-            true,
+        return classify_error_status(effective_live_script, runtime_status);
+    }
+
+    if draft_script.is_enabled && phase == ScriptExecutionPhase::WaitingForFocus {
+        return classify_waiting_for_focus_status(
+            effective_live_script,
+            snapshot.is_paused_for_self_window,
         );
     }
 
-    if !script.is_enabled {
+    let is_live_synced_enabled = draft_script.is_enabled
+        && is_dirty
+        && live_synced_script.is_some_and(|synced| synced.is_enabled);
+    if !draft_validation_report.is_valid() && !is_live_synced_enabled {
+        let first_issue = draft_validation_report
+            .issues
+            .first()
+            .map(|issue| issue.message.clone())
+            .unwrap_or_else(|| "Complete script setup in Editor before enabling.".to_string());
+        return ScriptLiveStatusInfo::from_palette(
+            "SETUP NEEDED",
+            "SETUP",
+            PALETTE_WARNING,
+            first_issue,
+            false,
+        );
+    }
+
+    if !draft_script.is_enabled {
         return ScriptLiveStatusInfo::from_palette(
             "OFF",
             "OFF",
@@ -168,7 +200,57 @@ pub(crate) fn classify_script_live_status(
         );
     }
 
-    classify_enabled_script_status(script, runtime_status, phase, snapshot)
+    classify_enabled_script_status(effective_live_script, runtime_status, phase, snapshot)
+}
+
+fn classify_running_status(runtime_status: Option<&ScriptRuntimeStatus>) -> ScriptLiveStatusInfo {
+    let actions_count = runtime_status
+        .map(|status| status.total_actions_emitted)
+        .unwrap_or(0);
+    let explanation = match runtime_status.and_then(|status| status.last_sampled_delay_ms) {
+        Some(delay_ms) => {
+            format!("Actively executing ({actions_count} actions sent, last delay {delay_ms} ms)")
+        }
+        None => format!("Actively executing ({actions_count} actions sent)"),
+    };
+    ScriptLiveStatusInfo::from_palette("RUNNING", "RUNNING", PALETTE_RUNNING, explanation, true)
+}
+
+fn classify_error_status(
+    effective_live_script: &ScriptDocument,
+    runtime_status: Option<&ScriptRuntimeStatus>,
+) -> ScriptLiveStatusInfo {
+    let card_label = if effective_live_script.mode == ScriptMode::AdvancedRust {
+        "COMPILE ERROR"
+    } else {
+        "ERROR"
+    };
+    let detail = runtime_status
+        .and_then(|status| status.last_error.as_deref())
+        .map(|error_text| truncate_display_text(error_text, MAX_ERROR_DETAIL_CHARS))
+        .unwrap_or_else(|| {
+            "Script stopped with an error. Inspect Telemetry logs for details.".to_string()
+        });
+    ScriptLiveStatusInfo::from_palette(card_label, "ERROR", PALETTE_DANGER, detail, true)
+}
+
+fn classify_waiting_for_focus_status(
+    effective_live_script: &ScriptDocument,
+    is_paused_for_self_window: bool,
+) -> ScriptLiveStatusInfo {
+    let (card_label, compact_label) =
+        if is_paused_for_self_window && effective_live_script.target_scope.is_global() {
+            ("PAUSED (CLICKFORGE)", "PAUSED")
+        } else {
+            ("WAITING FOR GAME", "WAIT GAME")
+        };
+    ScriptLiveStatusInfo::from_palette(
+        card_label,
+        compact_label,
+        PALETTE_WARNING,
+        build_waiting_for_game_explanation(effective_live_script, is_paused_for_self_window),
+        true,
+    )
 }
 
 fn classify_enabled_script_status(
@@ -178,24 +260,7 @@ fn classify_enabled_script_status(
     snapshot: &CoordinatorSnapshot,
 ) -> ScriptLiveStatusInfo {
     match phase {
-        ScriptExecutionPhase::Running => {
-            let actions_count = runtime_status
-                .map(|status| status.total_actions_emitted)
-                .unwrap_or(0);
-            let explanation = match runtime_status.and_then(|status| status.last_sampled_delay_ms) {
-                Some(delay_ms) => format!(
-                    "Actively executing ({actions_count} actions sent, last delay {delay_ms} ms)"
-                ),
-                None => format!("Actively executing ({actions_count} actions sent)"),
-            };
-            ScriptLiveStatusInfo::from_palette(
-                "RUNNING",
-                "RUNNING",
-                PALETTE_RUNNING,
-                explanation,
-                true,
-            )
-        }
+        ScriptExecutionPhase::Running => classify_running_status(runtime_status),
         ScriptExecutionPhase::Armed => ScriptLiveStatusInfo::from_palette(
             "ARMED & READY",
             "ARMED",
@@ -207,13 +272,9 @@ fn classify_enabled_script_status(
             ),
             true,
         ),
-        ScriptExecutionPhase::WaitingForFocus => ScriptLiveStatusInfo::from_palette(
-            "WAITING FOR GAME",
-            "WAIT GAME",
-            PALETTE_WARNING,
-            build_waiting_for_game_explanation(script, snapshot.is_paused_for_self_window),
-            true,
-        ),
+        ScriptExecutionPhase::WaitingForFocus => {
+            classify_waiting_for_focus_status(script, snapshot.is_paused_for_self_window)
+        }
         ScriptExecutionPhase::Disabled => {
             if let Some(arm_key) = script.arm_toggle_key
                 && runtime_status.is_some_and(|status| !status.is_armed_by_toggle)
@@ -226,13 +287,12 @@ fn classify_enabled_script_status(
                     true,
                 );
             }
-            if matches!(script.target_scope, TargetScope::SelectedGame(_)) {
-                return ScriptLiveStatusInfo::from_palette(
-                    "WAITING FOR GAME",
-                    "WAIT GAME",
-                    PALETTE_WARNING,
-                    build_waiting_for_game_explanation(script, snapshot.is_paused_for_self_window),
-                    true,
+            if matches!(script.target_scope, TargetScope::SelectedGame(_))
+                || snapshot.is_paused_for_self_window
+            {
+                return classify_waiting_for_focus_status(
+                    script,
+                    snapshot.is_paused_for_self_window,
                 );
             }
             ScriptLiveStatusInfo::from_palette(
@@ -259,14 +319,26 @@ fn classify_enabled_script_status(
     }
 }
 
-/// Computes the unmistakable top-level engine state displayed in the Active hero card.
+/// Computes the top-level engine state displayed in the Active hero card.
 pub(crate) fn classify_global_engine_state(
     scripts: &[ScriptDocument],
+    last_synced_scripts_by_id: &HashMap<String, ScriptDocument>,
+    dirty_script_ids: &HashSet<String>,
     snapshot: &CoordinatorSnapshot,
 ) -> GlobalEngineSummary {
-    let enabled_scripts: Vec<&ScriptDocument> =
-        scripts.iter().filter(|script| script.is_enabled).collect();
-    let enabled_count = enabled_scripts.len();
+    let enabled_live_scripts: Vec<&ScriptDocument> = scripts
+        .iter()
+        .filter(|script| script.is_enabled)
+        .map(|script| {
+            let is_dirty = dirty_script_ids.contains(&script.id);
+            resolve_effective_live_script(
+                script,
+                last_synced_scripts_by_id.get(&script.id),
+                is_dirty,
+            )
+        })
+        .collect();
+    let enabled_count = enabled_live_scripts.len();
 
     if snapshot.is_emergency_stopped {
         return GlobalEngineSummary {
@@ -293,7 +365,7 @@ pub(crate) fn classify_global_engine_state(
         };
     }
 
-    let counts = tally_enabled_script_phases(&enabled_scripts, snapshot);
+    let counts = tally_enabled_script_phases(&enabled_live_scripts, snapshot);
     let focused_label = resolve_focused_window_label(snapshot.focused_window.as_ref());
 
     if counts.running_count > 0 {
@@ -341,23 +413,29 @@ pub(crate) fn classify_global_engine_state(
     }
 
     if counts.waiting_count > 0 {
-        let has_selected_game = enabled_scripts
+        let has_selected_game = enabled_live_scripts
             .iter()
             .any(|script| !script.target_scope.is_global());
-        let subline = if snapshot.is_paused_for_self_window && has_selected_game {
-            SELF_WINDOW_PAUSE_NOTE.to_string()
+        let (headline, subline) = if snapshot.is_paused_for_self_window {
+            let resolved_headline = if has_selected_game {
+                "WAITING FOR TARGET GAME"
+            } else {
+                "PAUSED (CLICKFORGE)"
+            };
+            (resolved_headline, SELF_WINDOW_PAUSE_NOTE.to_string())
         } else {
-            match focused_label {
+            let resolved_subline = match focused_label {
                 Some(window_name) => format!(
                     "Focused window '{window_name}' does not match any enabled game target. Alt-Tab into your game to activate."
                 ),
                 None => {
                     "No game target is focused. Alt-Tab into your game to activate.".to_string()
                 }
-            }
+            };
+            ("WAITING FOR TARGET GAME", resolved_subline)
         };
         return GlobalEngineSummary {
-            headline: "WAITING FOR TARGET GAME",
+            headline,
             subline,
             bar_color: ACCENT_PRIMARY,
             headline_color: ACCENT_PRIMARY,
@@ -454,7 +532,9 @@ fn tally_enabled_script_phases(
             {
                 tally.arm_toggle_off_count = tally.arm_toggle_off_count.saturating_add(1);
             }
-            _ if matches!(script.target_scope, TargetScope::SelectedGame(_)) => {
+            _ if matches!(script.target_scope, TargetScope::SelectedGame(_))
+                || snapshot.is_paused_for_self_window =>
+            {
                 tally.waiting_count = tally.waiting_count.saturating_add(1);
             }
             _ => {
@@ -502,12 +582,17 @@ fn build_waiting_for_game_explanation(
     script: &ScriptDocument,
     is_paused_for_self_window: bool,
 ) -> String {
-    let target_name = resolve_target_display_name(script);
     if is_paused_for_self_window {
+        if script.target_scope.is_global() {
+            return "Standing down while ClickForge is active; resumes when leaving ClickForge."
+                .to_string();
+        }
+        let target_name = resolve_target_display_name(script);
         return format!(
             "Standing down while ClickForge is active; resumes when returning to '{target_name}'."
         );
     }
+    let target_name = resolve_target_display_name(script);
     format!("Paused until '{target_name}' is the focused window.")
 }
 
@@ -539,186 +624,5 @@ fn plural_suffix(item_count: usize) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use clickforge_sdk::KeyCode;
-
-    use super::*;
-    use crate::models::{GameTargetRule, TargetMatchMode, inspect_script_validation};
-
-    fn make_valid_enabled_script() -> ScriptDocument {
-        let mut script = ScriptDocument::new_building_upgrade_template();
-        script.is_enabled = true;
-        script
-    }
-
-    fn make_snapshot_with_status(
-        status: ScriptRuntimeStatus,
-        is_emergency_stopped: bool,
-        is_uinput_ready: bool,
-    ) -> CoordinatorSnapshot {
-        let mut snapshot = CoordinatorSnapshot {
-            is_emergency_stopped,
-            script_statuses: vec![status],
-            ..CoordinatorSnapshot::default()
-        };
-        snapshot.input_status.is_uinput_ready = is_uinput_ready;
-        snapshot
-    }
-
-    #[test]
-    fn classifies_running_armed_waiting_arm_toggle_off_and_emergency_stop() {
-        let mut script = make_valid_enabled_script();
-        let validation = inspect_script_validation(&script);
-
-        let mut running_status = ScriptRuntimeStatus::disabled(&script.id);
-        running_status.phase = ScriptExecutionPhase::Running;
-        running_status.is_focus_matched = true;
-        running_status.is_armed_by_toggle = true;
-        running_status.total_actions_emitted = 14;
-        running_status.last_sampled_delay_ms = Some(58);
-        let running_snapshot = make_snapshot_with_status(running_status, false, true);
-        let running_info = classify_script_live_status(&script, &validation, &running_snapshot);
-        assert_eq!(running_info.card_label, "RUNNING");
-        assert_eq!(running_info.compact_label, "RUNNING");
-        assert!(running_info.explanation.contains("14 actions sent"));
-        assert!(running_info.explanation.contains("58 ms"));
-
-        let mut armed_status = ScriptRuntimeStatus::disabled(&script.id);
-        armed_status.phase = ScriptExecutionPhase::Armed;
-        armed_status.is_focus_matched = true;
-        armed_status.is_armed_by_toggle = true;
-        armed_status.is_intercept_grab_active = true;
-        let armed_snapshot = make_snapshot_with_status(armed_status, false, true);
-        let armed_info = classify_script_live_status(&script, &validation, &armed_snapshot);
-        assert_eq!(armed_info.card_label, "ARMED & READY");
-        assert_eq!(armed_info.compact_label, "ARMED");
-        assert!(armed_info.explanation.contains("Intercept ON"));
-
-        script.visual_program.trigger = TriggerBlock::WhileInputHeld {
-            trigger_input: clickforge_sdk::InputTrigger::Mouse(clickforge_sdk::MouseButton::Left),
-            additional_held_inputs: vec![clickforge_sdk::InputTrigger::Key(KeyCode::LeftShift)],
-        };
-        let chord_armed_info = classify_script_live_status(&script, &validation, &armed_snapshot);
-        assert!(
-            chord_armed_info
-                .explanation
-                .contains("Hold Left Mouse + Left Shift to fire")
-        );
-
-        let mut disarmed_status = ScriptRuntimeStatus::disabled(&script.id);
-        disarmed_status.phase = ScriptExecutionPhase::Disabled;
-        disarmed_status.is_focus_matched = true;
-        disarmed_status.is_armed_by_toggle = false;
-        let disarmed_snapshot = make_snapshot_with_status(disarmed_status, false, true);
-        let disarmed_info = classify_script_live_status(&script, &validation, &disarmed_snapshot);
-        assert_eq!(disarmed_info.card_label, "ARM TOGGLE OFF");
-        assert_eq!(disarmed_info.compact_label, "ARM OFF");
-        assert!(disarmed_info.explanation.contains("F6"));
-
-        script.target_scope = TargetScope::SelectedGame(GameTargetRule {
-            display_name: "Here Comes the Horde".to_string(),
-            match_mode: TargetMatchMode::PersistentAppAndTitle,
-            window_title_contains: Some("Here Comes the Horde".to_string()),
-            ..GameTargetRule::default()
-        });
-        let game_validation = inspect_script_validation(&script);
-        let mut waiting_status = ScriptRuntimeStatus::disabled(&script.id);
-        waiting_status.phase = ScriptExecutionPhase::WaitingForFocus;
-        let waiting_snapshot = make_snapshot_with_status(waiting_status, false, true);
-        let waiting_info =
-            classify_script_live_status(&script, &game_validation, &waiting_snapshot);
-        assert_eq!(waiting_info.card_label, "WAITING FOR GAME");
-        assert_eq!(waiting_info.compact_label, "WAIT GAME");
-        assert!(waiting_info.explanation.contains("Here Comes the Horde"));
-
-        let stopped_snapshot =
-            make_snapshot_with_status(ScriptRuntimeStatus::disabled(&script.id), true, true);
-        let stopped_info =
-            classify_script_live_status(&script, &game_validation, &stopped_snapshot);
-        assert_eq!(stopped_info.card_label, "EMERGENCY STOPPED");
-        assert_eq!(stopped_info.compact_label, "STOPPED");
-    }
-
-    #[test]
-    fn classifies_global_hero_headline_priorities() {
-        let mut script = make_valid_enabled_script();
-        script.is_enabled = false;
-        let empty_snapshot = CoordinatorSnapshot::default();
-        assert_eq!(
-            classify_global_engine_state(&[script.clone()], &empty_snapshot).headline,
-            "ALL SCRIPTS OFF"
-        );
-
-        script.is_enabled = true;
-        let mut waiting_status = ScriptRuntimeStatus::disabled(&script.id);
-        waiting_status.phase = ScriptExecutionPhase::WaitingForFocus;
-        let waiting_snapshot = make_snapshot_with_status(waiting_status, false, true);
-        assert_eq!(
-            classify_global_engine_state(&[script.clone()], &waiting_snapshot).headline,
-            "WAITING FOR TARGET GAME"
-        );
-
-        let mut armed_status = ScriptRuntimeStatus::disabled(&script.id);
-        armed_status.phase = ScriptExecutionPhase::Armed;
-        let armed_snapshot = make_snapshot_with_status(armed_status, false, true);
-        assert_eq!(
-            classify_global_engine_state(&[script.clone()], &armed_snapshot).headline,
-            "ARMED & READY"
-        );
-
-        let mut running_status = ScriptRuntimeStatus::disabled(&script.id);
-        running_status.phase = ScriptExecutionPhase::Running;
-        let running_snapshot = make_snapshot_with_status(running_status, false, true);
-        assert_eq!(
-            classify_global_engine_state(&[script.clone()], &running_snapshot).headline,
-            "CLICKING LIVE"
-        );
-
-        let stopped_snapshot =
-            make_snapshot_with_status(ScriptRuntimeStatus::disabled(&script.id), true, true);
-        assert_eq!(
-            classify_global_engine_state(&[script], &stopped_snapshot).headline,
-            "EMERGENCY STOPPED"
-        );
-    }
-
-    #[test]
-    fn setup_needed_overrides_disabled_when_kill_switch_is_missing() {
-        let mut script =
-            ScriptDocument::new_blank("Draft", TargetScope::Global, ScriptMode::VisualBlocks);
-        script.kill_switch_key = None;
-        let validation = inspect_script_validation(&script);
-        let snapshot = CoordinatorSnapshot::default();
-        let status_info = classify_script_live_status(&script, &validation, &snapshot);
-        assert_eq!(status_info.card_label, "SETUP NEEDED");
-        assert_eq!(status_info.compact_label, "SETUP");
-
-        script.kill_switch_key = Some(KeyCode::F8);
-        let valid_report = inspect_script_validation(&script);
-        let off_info = classify_script_live_status(&script, &valid_report, &snapshot);
-        assert_eq!(off_info.card_label, "OFF");
-    }
-
-    #[test]
-    fn hero_subline_reports_self_window_pause_for_enabled_selected_game_script() {
-        let mut script = make_valid_enabled_script();
-        script.target_scope = TargetScope::SelectedGame(GameTargetRule {
-            display_name: "Here Comes the Horde".to_string(),
-            match_mode: TargetMatchMode::PersistentAppAndTitle,
-            window_title_contains: Some("Here Comes the Horde".to_string()),
-            ..GameTargetRule::default()
-        });
-        let mut waiting_status = ScriptRuntimeStatus::disabled(&script.id);
-        waiting_status.phase = ScriptExecutionPhase::WaitingForFocus;
-        let mut snapshot = make_snapshot_with_status(waiting_status, false, true);
-        snapshot.is_paused_for_self_window = true;
-
-        let summary = classify_global_engine_state(&[script.clone()], &snapshot);
-        assert_eq!(summary.headline, "WAITING FOR TARGET GAME");
-        assert_eq!(summary.subline, SELF_WINDOW_PAUSE_NOTE);
-
-        let validation = inspect_script_validation(&script);
-        let card_info = classify_script_live_status(&script, &validation, &snapshot);
-        assert!(card_info.explanation.contains("ClickForge is active"));
-    }
-}
+#[path = "status_classifier_tests.rs"]
+mod tests;

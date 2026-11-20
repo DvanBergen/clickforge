@@ -14,8 +14,8 @@ use crate::ui::block_field_editors::{render_container_block_sentence, render_lea
 use crate::ui::block_palette::{BlockDragPayload, BlockDragState};
 use crate::ui::theme::{
     ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_SUBTLE, BlockVisualColors, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER, STATUS_DANGER_SOLID, STATUS_DANGER_TINT, STATUS_RUNNING,
-    STATUS_RUNNING_TINT, TEXT_MUTED, TEXT_PRIMARY, block_visual_colors, custom_block_visual_colors,
+    FONT_SIZE_SMALL_PX, STATUS_DANGER, STATUS_DANGER_TINT, STATUS_RUNNING, STATUS_RUNNING_TINT,
+    TEXT_MUTED, TEXT_PRIMARY, block_visual_colors, custom_block_visual_colors,
     font_family_semibold,
 };
 
@@ -23,7 +23,10 @@ pub(crate) use geometry::{
     FULL_BLOCK_GEOMETRY, MINI_BLOCK_GEOMETRY, build_leaf_block_shapes, build_trigger_hat_shapes,
 };
 
-use block_actions::{render_block_context_menu, render_hover_trailing_actions};
+use block_actions::{
+    is_pointer_over_trailing_controls, paint_validation_warning_badge, render_block_context_menu,
+    render_hover_trailing_actions,
+};
 use geometry::{
     C_BLOCK_SPINE_WIDTH_PX, build_c_block_shapes, paint_dashed_rect_border, with_alpha,
 };
@@ -41,6 +44,7 @@ const EMPTY_POCKET_HEIGHT_PX: f32 = 34.0;
 const EMPTY_ROOT_HEIGHT_PX: f32 = 46.0;
 const DRAG_DIM_OPACITY: f32 = 0.30;
 const HOVER_RIGHT_RESERVE_PX: i8 = 54;
+const HOVER_RIGHT_RESERVE_WITH_WARNING_PX: i8 = 78;
 const CANVAS_EDITOR_ID_NAMESPACE: &str = "canvas";
 
 /// Deferred structural tree mutation emitted while rendering statement blocks.
@@ -79,16 +83,19 @@ pub(super) struct BlockNavigationSlots {
 }
 
 /// Renders a snapped stack of statement blocks and nested C-block branches with magnetic drop slots.
+#[allow(clippy::too_many_arguments)]
 pub fn render_statement_stack(
     ui: &mut Ui,
     statements: &mut [StatementBlock],
     slot_for_index: impl Fn(usize) -> BlockSlotTarget + Copy,
     nesting_depth: usize,
+    is_inside_dragged_subtree: bool,
     render_context: &BlockRenderContext<'_>,
     drag_state: &mut BlockDragState,
     mutations: &mut Vec<BlockRenderMutation>,
 ) {
     ui.spacing_mut().item_spacing.y = BLOCK_VERTICAL_GAP_PX;
+    let viewport_clip_rect = ui.clip_rect();
     let min_x_px = ui.cursor().min.x;
     let clamped_width_px = ui
         .available_width()
@@ -100,15 +107,17 @@ pub fn render_statement_stack(
             ui,
             slot_for_index(0),
             nesting_depth,
+            is_inside_dragged_subtree,
             render_context.pointer_pos,
             drag_state,
         );
         return;
     }
 
-    if let Some(pointer) = render_context.pointer_pos {
+    if !is_inside_dragged_subtree && let Some(pointer) = render_context.pointer_pos {
         drag_state.offer_slot_candidate(
             pointer,
+            viewport_clip_rect,
             slot_for_index(0),
             ui.cursor().min.y,
             min_x_px,
@@ -126,9 +135,10 @@ pub fn render_statement_stack(
             duplicate_slot: slot_for_index(block_index.saturating_add(1)),
         };
 
-        let is_dragged = drag_state.dragged_existing_block_id() == Some(block.id);
+        let is_dragged_root = drag_state.dragged_existing_block_id() == Some(block.id);
+        let is_block_inside_dragged_subtree = is_inside_dragged_subtree || is_dragged_root;
         ui.scope(|ui| {
-            if is_dragged {
+            if is_dragged_root {
                 ui.multiply_opacity(DRAG_DIM_OPACITY);
             }
             render_statement_node(
@@ -136,15 +146,17 @@ pub fn render_statement_stack(
                 block,
                 navigation_slots,
                 nesting_depth,
+                is_block_inside_dragged_subtree,
                 render_context,
                 drag_state,
                 mutations,
             );
         });
 
-        if let Some(pointer) = render_context.pointer_pos {
+        if !is_inside_dragged_subtree && let Some(pointer) = render_context.pointer_pos {
             drag_state.offer_slot_candidate(
                 pointer,
+                viewport_clip_rect,
                 slot_for_index(block_index.saturating_add(1)),
                 ui.cursor().min.y,
                 min_x_px,
@@ -159,6 +171,7 @@ fn render_empty_drop_pocket(
     ui: &mut Ui,
     target_slot: BlockSlotTarget,
     nesting_depth: usize,
+    is_inside_dragged_subtree: bool,
     pointer_pos: Option<Pos2>,
     drag_state: &mut BlockDragState,
 ) {
@@ -175,9 +188,10 @@ fn render_empty_drop_pocket(
     let (pocket_rect, _) = ui.allocate_exact_size(pocket_size, Sense::hover());
     ui.add_space(6.0);
 
-    if let Some(pointer) = pointer_pos {
+    if !is_inside_dragged_subtree && let Some(pointer) = pointer_pos {
         drag_state.offer_slot_candidate(
             pointer,
+            ui.clip_rect(),
             target_slot,
             pocket_rect.center().y,
             pocket_rect.min.x,
@@ -186,12 +200,16 @@ fn render_empty_drop_pocket(
         );
     }
 
-    let is_target = drag_state
-        .hovered_slot
-        .is_some_and(|slot| slot.target_slot == target_slot);
+    let can_accept_drop = !is_inside_dragged_subtree
+        && drag_state.is_dragging_statement()
+        && !drag_state.is_hovering_trash_zone;
+    let is_target = can_accept_drop
+        && drag_state
+            .previous_frame_hovered_slot
+            .is_some_and(|slot| slot.target_slot == target_slot);
     let (fill_color, border_color, text_color) = if is_target {
         (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY)
-    } else if drag_state.is_dragging_statement() {
+    } else if can_accept_drop {
         (
             Color32::from_rgba_unmultiplied(0x28, 0x22, 0x16, 175),
             with_alpha(ACCENT_PRIMARY, 165),
@@ -229,11 +247,13 @@ fn render_empty_drop_pocket(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_statement_node(
     ui: &mut Ui,
     block: &mut StatementBlock,
     navigation_slots: BlockNavigationSlots,
     nesting_depth: usize,
+    is_inside_dragged_subtree: bool,
     render_context: &BlockRenderContext<'_>,
     drag_state: &mut BlockDragState,
     mutations: &mut Vec<BlockRenderMutation>,
@@ -250,6 +270,11 @@ fn render_statement_node(
     } else {
         NESTED_BLOCK_MIN_WIDTH_PX
     };
+    let right_reserve_px = if validation_message.is_some() {
+        HOVER_RIGHT_RESERVE_WITH_WARNING_PX
+    } else {
+        HOVER_RIGHT_RESERVE_PX
+    };
     let background_shape_index = ui.painter().add(Shape::Noop);
 
     let header_response = ui
@@ -261,7 +286,7 @@ fn render_statement_node(
                 Frame::NONE
                     .inner_margin(Margin {
                         left: 10,
-                        right: HOVER_RIGHT_RESERVE_PX,
+                        right: right_reserve_px,
                         top: (FULL_BLOCK_GEOMETRY.notch_depth_px as i8) + 5,
                         bottom: 7,
                     })
@@ -327,6 +352,7 @@ fn render_statement_node(
             footer_width_px,
             visual_colors,
             nesting_depth.saturating_add(1),
+            is_inside_dragged_subtree,
             render_context,
             drag_state,
             mutations,
@@ -364,7 +390,7 @@ fn render_statement_node(
         header_rect,
         block,
         &navigation_slots,
-        validation_message,
+        validation_message.as_deref(),
         render_context.custom_blocks,
         drag_state,
         mutations,
@@ -405,6 +431,7 @@ fn render_container_branches(
     bridge_width_px: f32,
     visual_colors: BlockVisualColors,
     child_depth: usize,
+    is_inside_dragged_subtree: bool,
     render_context: &BlockRenderContext<'_>,
     drag_state: &mut BlockDragState,
     mutations: &mut Vec<BlockRenderMutation>,
@@ -419,6 +446,7 @@ fn render_container_branches(
                     insert_index,
                 },
                 child_depth,
+                is_inside_dragged_subtree,
                 render_context,
                 drag_state,
                 mutations,
@@ -438,6 +466,7 @@ fn render_container_branches(
                     insert_index,
                 },
                 child_depth,
+                is_inside_dragged_subtree,
                 render_context,
                 drag_state,
                 mutations,
@@ -451,6 +480,7 @@ fn render_container_branches(
                     insert_index,
                 },
                 child_depth,
+                is_inside_dragged_subtree,
                 render_context,
                 drag_state,
                 mutations,
@@ -467,6 +497,7 @@ fn render_container_branches(
                     insert_index,
                 },
                 child_depth,
+                is_inside_dragged_subtree,
                 render_context,
                 drag_state,
                 mutations,
@@ -477,11 +508,13 @@ fn render_container_branches(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_indented_branch(
     ui: &mut Ui,
     child_blocks: &mut [StatementBlock],
     slot_for_index: impl Fn(usize) -> BlockSlotTarget + Copy,
     child_depth: usize,
+    is_inside_dragged_subtree: bool,
     render_context: &BlockRenderContext<'_>,
     drag_state: &mut BlockDragState,
     mutations: &mut Vec<BlockRenderMutation>,
@@ -495,6 +528,7 @@ fn render_indented_branch(
                 child_blocks,
                 slot_for_index,
                 child_depth,
+                is_inside_dragged_subtree,
                 render_context,
                 drag_state,
                 mutations,
@@ -541,10 +575,23 @@ fn handle_block_drag_and_menu(
 ) {
     let is_popup_open = Popup::is_any_open(ui.ctx());
     let is_hovered = !drag_state.is_dragging() && header_response.contains_pointer();
-    if !is_popup_open && header_response.hovered() && !drag_state.is_dragging() {
+    let is_over_trailing_control = is_pointer_over_trailing_controls(
+        ui,
+        header_rect,
+        is_hovered,
+        validation_message.is_some(),
+    );
+    if !is_popup_open
+        && !is_over_trailing_control
+        && header_response.hovered()
+        && !drag_state.is_dragging()
+    {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
-    if !is_popup_open && header_response.drag_started_by(PointerButton::Primary) {
+    if !is_popup_open
+        && !is_over_trailing_control
+        && header_response.drag_started_by(PointerButton::Primary)
+    {
         start_existing_block_drag(block, custom_blocks, drag_state);
     }
 
@@ -556,8 +603,9 @@ fn handle_block_drag_and_menu(
             navigation_slots.duplicate_slot,
             mutations,
         );
-    } else if let Some(error_text) = validation_message {
-        paint_validation_warning_dot(ui, header_rect, error_text);
+    }
+    if let Some(error_text) = validation_message {
+        paint_validation_warning_badge(ui, block.id, header_rect, error_text);
     }
 
     header_response.container_context_menu(|ui| {
@@ -606,26 +654,6 @@ fn paint_subtle_grip_dots(ui: &mut Ui, dot_base_color: Color32) {
     }
 }
 
-fn paint_validation_warning_dot(ui: &mut Ui, header_rect: Rect, error_text: &str) {
-    let notch_px = FULL_BLOCK_GEOMETRY.notch_depth_px;
-    let center_y_px = header_rect.min.y + notch_px + (header_rect.height() - notch_px) * 0.5;
-    let badge_rect = Rect::from_center_size(
-        pos2(header_rect.max.x - 16.0, center_y_px),
-        vec2(18.0, 18.0),
-    );
-    let response = ui.interact(badge_rect, ui.next_auto_id(), Sense::hover());
-    ui.painter()
-        .circle_filled(badge_rect.center(), 8.0, STATUS_DANGER_SOLID);
-    ui.painter().text(
-        badge_rect.center(),
-        Align2::CENTER_CENTER,
-        "!",
-        FontId::new(11.5, font_family_semibold()),
-        TEXT_PRIMARY,
-    );
-    response.on_hover_text(error_text);
-}
-
 fn resolve_block_surface_colors(
     visual_colors: BlockVisualColors,
     is_active: bool,
@@ -653,12 +681,17 @@ fn resolve_block_surface_colors(
 fn find_block_validation_message(
     validation_report: &ValidationReport,
     block_id: BlockId,
-) -> Option<&str> {
-    validation_report
+) -> Option<String> {
+    let messages: Vec<&str> = validation_report
         .issues
         .iter()
-        .find(|issue| issue.block_id == Some(block_id))
+        .filter(|issue| issue.block_id == Some(block_id))
         .map(|issue| issue.message.as_str())
+        .collect();
+    if messages.is_empty() {
+        return None;
+    }
+    Some(messages.join("\n"))
 }
 
 /// Formats a concise one-line parameter summary for floating drag ghost cards.

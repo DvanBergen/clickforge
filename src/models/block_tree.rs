@@ -50,6 +50,33 @@ pub(crate) fn slot_parent_block_id(target_slot: BlockSlotTarget) -> Option<Block
     }
 }
 
+pub(crate) fn slot_insert_index(target_slot: BlockSlotTarget) -> usize {
+    match target_slot {
+        BlockSlotTarget::Root { insert_index }
+        | BlockSlotTarget::ThenBranch { insert_index, .. }
+        | BlockSlotTarget::ElseBranch { insert_index, .. }
+        | BlockSlotTarget::LoopBody { insert_index, .. } => insert_index,
+    }
+}
+
+pub(crate) fn is_same_position_move(
+    root_statements: &[StatementBlock],
+    source_block_id: BlockId,
+    target_slot: BlockSlotTarget,
+) -> bool {
+    let Some(target_slice) = resolve_target_slice(root_statements, target_slot) else {
+        return false;
+    };
+    let Some(current_index) = target_slice
+        .iter()
+        .position(|block| block.id == source_block_id)
+    else {
+        return false;
+    };
+    let clamped_insert_index = slot_insert_index(target_slot).min(target_slice.len());
+    clamped_insert_index == current_index || clamped_insert_index == current_index.saturating_add(1)
+}
+
 pub(crate) fn adjust_slot_for_same_parent_move(
     root_statements: &[StatementBlock],
     source_block_id: BlockId,
@@ -64,7 +91,37 @@ pub(crate) fn adjust_slot_for_same_parent_move(
     else {
         return target_slot;
     };
-    decrement_slot_if_after(target_slot, current_index)
+    let clamped_slot = clamp_slot_insert_index(target_slot, target_slice.len());
+    decrement_slot_if_after(clamped_slot, current_index)
+}
+
+fn clamp_slot_insert_index(target_slot: BlockSlotTarget, slice_length: usize) -> BlockSlotTarget {
+    match target_slot {
+        BlockSlotTarget::Root { insert_index } => BlockSlotTarget::Root {
+            insert_index: insert_index.min(slice_length),
+        },
+        BlockSlotTarget::ThenBranch {
+            parent_block_id,
+            insert_index,
+        } => BlockSlotTarget::ThenBranch {
+            parent_block_id,
+            insert_index: insert_index.min(slice_length),
+        },
+        BlockSlotTarget::ElseBranch {
+            parent_block_id,
+            insert_index,
+        } => BlockSlotTarget::ElseBranch {
+            parent_block_id,
+            insert_index: insert_index.min(slice_length),
+        },
+        BlockSlotTarget::LoopBody {
+            parent_block_id,
+            insert_index,
+        } => BlockSlotTarget::LoopBody {
+            parent_block_id,
+            insert_index: insert_index.min(slice_length),
+        },
+    }
 }
 
 fn decrement_slot_if_after(target_slot: BlockSlotTarget, removed_index: usize) -> BlockSlotTarget {

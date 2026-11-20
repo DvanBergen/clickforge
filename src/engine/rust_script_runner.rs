@@ -1,24 +1,30 @@
-use std::fs;
+mod ipc_security;
+
 use std::io::{BufWriter, ErrorKind, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use clickforge_sdk::{
     IPC_SOCKET_ENV_VAR, IpcRequest, IpcResponse, MAX_IPC_LINE_BYTES, write_ipc_message,
 };
-use rand::RngExt;
+use tracing::warn;
 
 pub use crate::engine::rust_compiler::{
     compile_rust_script, default_script_build_cache_dir, resolve_clickforge_sdk_path,
 };
+use crate::engine::rust_script_runner::ipc_security::{
+    SocketFileGuard, bind_private_ipc_listener, current_effective_uid, spawn_stderr_drain_thread,
+    verify_peer_credentials,
+};
 use crate::engine::timing::{
     perform_key_tap_on_sink, perform_mouse_click_on_sink, perform_type_text_on_sink,
 };
-use crate::models::{InputSink, PhysicalInputReader, ScriptDocument};
+use crate::models::{InputSink, PhysicalInputReader};
 
 const IPC_CONNECT_POLL_SLICE_MS: u64 = 2;
 const CHILD_CONNECT_TIMEOUT_MS: u64 = 5_000;
@@ -58,7 +64,10 @@ impl RustExecutionHooks {
 
 struct IsolatedChildGuard {
     child_process: Option<Child>,
-    socket_path: PathBuf,
+    child_pid: u32,
+    stderr_drain_handle: Option<JoinHandle<String>>,
+    collected_stderr: Option<String>,
+    _socket_guard: SocketFileGuard,
     input_sink: Arc<dyn InputSink>,
 }
 
@@ -68,26 +77,26 @@ impl IsolatedChildGuard {
             let _ = child.kill();
             let _ = child.wait();
         }
+        let _ = self.collect_stderr_summary();
     }
 
-    fn read_stderr_summary(&mut self) -> String {
-        let Some(child) = self.child_process.as_mut() else {
-            return String::new();
-        };
-        let Some(mut stderr_pipe) = child.stderr.take() else {
-            return String::new();
-        };
-        let mut buffer = Vec::new();
-        let mut limited_reader = stderr_pipe.by_ref().take(CHILD_STDERR_LIMIT_BYTES as u64);
-        let _ = limited_reader.read_to_end(&mut buffer);
-        String::from_utf8_lossy(&buffer).trim().to_string()
+    fn collect_stderr_summary(&mut self) -> String {
+        if let Some(existing) = self.collected_stderr.as_ref() {
+            return existing.clone();
+        }
+        let summary = self
+            .stderr_drain_handle
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        self.collected_stderr = Some(summary.clone());
+        summary
     }
 }
 
 impl Drop for IsolatedChildGuard {
     fn drop(&mut self) {
         self.terminate_and_reap();
-        let _ = fs::remove_file(&self.socket_path);
         let _ = self.input_sink.release_all_pressed();
     }
 }
@@ -113,34 +122,29 @@ pub fn run_compiled_rust_script(
         ));
     }
 
-    let socket_path = build_unique_socket_path();
-    let listener = UnixListener::bind(&socket_path).map_err(|bind_error| {
-        format!(
-            "Failed to bind IPC Unix socket '{}': {bind_error}",
-            socket_path.display()
-        )
-    })?;
-    listener.set_nonblocking(true).map_err(|config_error| {
-        format!("Failed to set nonblocking IPC listener: {config_error}")
-    })?;
-
-    let spawned_child = Command::new(binary_path)
-        .env(IPC_SOCKET_ENV_VAR, &socket_path)
+    let (listener, socket_guard) = bind_private_ipc_listener()?;
+    let mut spawned_child = Command::new(binary_path)
+        .env(IPC_SOCKET_ENV_VAR, socket_guard.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|spawn_error| {
-            let _ = fs::remove_file(&socket_path);
             format!(
                 "Failed to spawn compiled script '{}': {spawn_error}",
                 binary_path.display()
             )
         })?;
+    let child_pid = spawned_child.id();
+    let stderr_drain_handle =
+        spawn_stderr_drain_thread(spawned_child.stderr.take(), CHILD_STDERR_LIMIT_BYTES);
 
     let mut child_guard = IsolatedChildGuard {
         child_process: Some(spawned_child),
-        socket_path,
+        child_pid,
+        stderr_drain_handle,
+        collected_stderr: None,
+        _socket_guard: socket_guard,
         input_sink: Arc::clone(&input_sink),
     };
 
@@ -202,21 +206,31 @@ fn accept_child_connection(
     child_guard: &mut IsolatedChildGuard,
     abort_flag: &AtomicBool,
 ) -> Result<Option<UnixStream>, String> {
+    let expected_uid = current_effective_uid();
+    let expected_pid = child_guard.child_pid;
     let deadline = Instant::now() + Duration::from_millis(CHILD_CONNECT_TIMEOUT_MS);
     loop {
         if abort_flag.load(Ordering::SeqCst) {
             return Ok(None);
         }
         match listener.accept() {
-            Ok((stream, _peer_address)) => return Ok(Some(stream)),
+            Ok((stream, _peer_address)) => {
+                match verify_peer_credentials(&stream, expected_uid, expected_pid) {
+                    Ok(()) => return Ok(Some(stream)),
+                    Err(auth_error) => {
+                        warn!("{auth_error}");
+                        drop(stream);
+                    }
+                }
+            }
             Err(accept_error) if accept_error.kind() == ErrorKind::WouldBlock => {}
             Err(accept_error) => return Err(format!("IPC socket accept failed: {accept_error}")),
         }
         if let Some(child) = child_guard.child_process.as_mut()
             && let Ok(Some(exit_status)) = child.try_wait()
         {
-            let stderr_summary = child_guard.read_stderr_summary();
             child_guard.child_process = None;
+            let stderr_summary = child_guard.collect_stderr_summary();
             if exit_status.success() {
                 return Ok(None);
             }
@@ -243,7 +257,13 @@ fn read_next_ipc_request(
             return Ok(None);
         }
         if let Some(newline_index) = pending_buffer.iter().position(|byte| *byte == b'\n') {
-            let line_bytes: Vec<u8> = pending_buffer.drain(..=newline_index).collect();
+            let mut line_bytes: Vec<u8> = pending_buffer.drain(..=newline_index).collect();
+            if line_bytes.last() == Some(&b'\n') {
+                line_bytes.pop();
+            }
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
             if line_bytes.len() > MAX_IPC_LINE_BYTES {
                 return Err(format!(
                     "IPC frame exceeded maximum of {MAX_IPC_LINE_BYTES} bytes"
@@ -255,7 +275,7 @@ fn read_next_ipc_request(
                 })?;
             return Ok(Some(decoded_request));
         }
-        if pending_buffer.len() > MAX_IPC_LINE_BYTES {
+        if pending_buffer.len() > MAX_IPC_LINE_BYTES.saturating_add(1) {
             return Err(format!(
                 "IPC line buffer exceeded maximum of {MAX_IPC_LINE_BYTES} bytes"
             ));
@@ -427,8 +447,8 @@ fn verify_child_exit_status(child_guard: &mut IsolatedChildGuard) -> Result<(), 
             return Ok(());
         };
         if let Ok(Some(exit_status)) = child.try_wait() {
-            let stderr_summary = child_guard.read_stderr_summary();
             child_guard.child_process = None;
+            let stderr_summary = child_guard.collect_stderr_summary();
             if exit_status.success() {
                 return Ok(());
             }
@@ -448,15 +468,6 @@ fn format_child_exit_error(exit_status: std::process::ExitStatus, stderr_summary
     } else {
         format!("Script process exited with status {exit_status}: {stderr_summary}")
     }
-}
-
-fn build_unique_socket_path() -> PathBuf {
-    let timestamp_ms = ScriptDocument::current_unix_timestamp_ms();
-    let random_suffix: u32 = rand::rng().random();
-    let process_id = std::process::id();
-    std::env::temp_dir().join(format!(
-        "clickforge-ipc-{process_id}-{timestamp_ms}-{random_suffix:08x}.sock"
-    ))
 }
 
 #[cfg(test)]

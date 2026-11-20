@@ -87,6 +87,7 @@ pub(super) fn render_steps_section(
                 Id::unique(("custom_modal_add_step_root", draft_id.as_str())),
                 &draft_id,
                 existing_custom_blocks,
+                0,
             ) {
                 let new_block = modal_state.draft.create_block(new_kind);
                 modal_state.draft.statements.push(new_block);
@@ -366,6 +367,7 @@ fn render_modal_branch_box(
                         Id::unique(("custom_modal_branch_add", draft_id, branch_salt)),
                         draft_id,
                         existing_custom_blocks,
+                        child_depth,
                     ) {
                         let allocated_id = allocate_draft_block_id(next_block_id);
                         branch_blocks.push(StatementBlock {
@@ -396,6 +398,7 @@ fn render_add_step_popup(
     popup_id: Id,
     draft_id: &str,
     existing_custom_blocks: &[CustomBlockDefinition],
+    target_nesting_depth: usize,
 ) -> Option<StatementKind> {
     let mut selected_kind: Option<StatementKind> = None;
     let popup_frame = Frame::NONE
@@ -439,18 +442,24 @@ fn render_add_step_popup(
                             .iter()
                             .filter(|entry| entry.category == *category)
                         {
+                            let is_allowed = is_step_template_allowed_at_depth(
+                                template.is_container,
+                                target_nesting_depth,
+                            );
+                            let label_color = if is_allowed { TEXT_PRIMARY } else { TEXT_MUTED };
                             let item_button = Button::new(rich_semibold(
                                 template.title,
                                 FONT_SIZE_SMALL_PX,
-                                TEXT_PRIMARY,
+                                label_color,
                             ))
                             .frame(false)
                             .min_size(vec2(ui.available_width(), 22.0));
-                            if ui
-                                .add(item_button)
-                                .on_hover_text(template.summary)
-                                .clicked()
-                            {
+                            let item_response = ui.add_enabled(is_allowed, item_button);
+                            if !is_allowed {
+                                item_response.on_disabled_hover_text(format!(
+                                    "Maximum nesting depth ({MAX_BLOCK_NESTING_DEPTH}) reached."
+                                ));
+                            } else if item_response.on_hover_text(template.summary).clicked() {
                                 selected_kind = Some(build_default_statement_kind(template.id));
                                 ui.close();
                             }
@@ -546,8 +555,34 @@ fn apply_step_slice_mutation(
     }
 }
 
+fn is_step_template_allowed_at_depth(is_container: bool, target_nesting_depth: usize) -> bool {
+    !is_container || target_nesting_depth < MAX_BLOCK_NESTING_DEPTH
+}
+
 fn allocate_draft_block_id(next_block_id: &mut u64) -> BlockId {
     let current_id = (*next_block_id).max(1);
     *next_block_id = current_id.saturating_add(1);
     BlockId(current_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn container_templates_are_disabled_at_or_above_max_nesting_depth() {
+        assert!(is_step_template_allowed_at_depth(true, 0));
+        assert!(is_step_template_allowed_at_depth(
+            true,
+            MAX_BLOCK_NESTING_DEPTH.saturating_sub(1)
+        ));
+        assert!(!is_step_template_allowed_at_depth(
+            true,
+            MAX_BLOCK_NESTING_DEPTH
+        ));
+        assert!(is_step_template_allowed_at_depth(
+            false,
+            MAX_BLOCK_NESTING_DEPTH
+        ));
+    }
 }

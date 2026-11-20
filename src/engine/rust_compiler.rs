@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, OnceLock};
@@ -64,6 +66,13 @@ pub fn resolve_clickforge_sdk_path() -> Result<PathBuf, String> {
         "Unable to locate crates/clickforge_sdk near CARGO_MANIFEST_DIR, executable, or working directory."
             .to_string(),
     )
+}
+
+/// Computes a deterministic 64-bit hash for Rust script source text.
+pub(crate) fn compute_text_hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Validates and compiles an Advanced Rust script using the pre-warmed Cargo workspace cache.
@@ -243,7 +252,13 @@ fn finalize_compile_snapshot(
         };
     };
 
-    match copy_executable_atomically(&source_executable, binaries_directory, &script.id) {
+    let source_hash = compute_text_hash(&script.rust_source);
+    match copy_executable_atomically(
+        &source_executable,
+        binaries_directory,
+        &script.id,
+        source_hash,
+    ) {
         Ok(final_binary_path) => CompileResultSnapshot {
             script_id: script.id.clone(),
             is_success: true,
@@ -386,12 +401,14 @@ fn copy_executable_atomically(
     source_executable: &Path,
     binaries_directory: &Path,
     script_id: &str,
+    source_hash: u64,
 ) -> Result<PathBuf, String> {
     let sanitized_slug = sanitize_script_slug(script_id);
-    let final_path = binaries_directory.join(&sanitized_slug);
+    let versioned_binary_name = format!("{sanitized_slug}-{source_hash:016x}");
+    let final_path = binaries_directory.join(&versioned_binary_name);
     let random_suffix: u32 = rand::rng().random();
     let temporary_path = binaries_directory.join(format!(
-        ".{sanitized_slug}.{}.{random_suffix:08x}.tmp",
+        ".{versioned_binary_name}.{}.{random_suffix:08x}.tmp",
         std::process::id()
     ));
 

@@ -15,6 +15,9 @@ use crate::models::{
 };
 
 const MAX_COMMAND_QUEUE_CAPACITY: usize = 128;
+const MAX_PRE_CAPTURE_INPUT_EVENTS: usize = 256;
+
+pub(crate) type SharedInputEventReceiver = Arc<Mutex<Receiver<(InputTrigger, bool)>>>;
 
 /// Callback returning `(focused_window, open_windows, running_processes)` on demand.
 pub type WindowSnapshotProvider = Arc<
@@ -48,6 +51,8 @@ pub(crate) struct KeyCaptureState {
     pub(crate) is_capturing: AtomicBool,
     pub(crate) baseline_sequence: AtomicU64,
     pub(crate) captured_key: Mutex<Option<KeyCode>>,
+    pub(crate) shared_input_event_receiver: Option<SharedInputEventReceiver>,
+    pub(crate) pre_capture_input_events: Mutex<Vec<(InputTrigger, bool)>>,
 }
 
 /// Thread-safe handle for sending commands and reading live snapshots from the coordinator.
@@ -92,7 +97,26 @@ impl CoordinatorHandle {
     }
 
     /// Begins capturing the next physical key press from `evdev` for Kill-Switch binding.
+    ///
+    /// Drains any previously queued events from `input_event_receiver` into the non-capturing
+    /// pre-capture buffer so stale presses (such as Enter/Space activating the UI button) cannot
+    /// hijack capture while Kill-Switch presses are still honored.
     pub fn begin_key_capture(&self) {
+        if let Some(receiver_arc) = self.key_capture.shared_input_event_receiver.as_ref() {
+            let receiver_guard = receiver_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut pre_capture_guard = self
+                .key_capture
+                .pre_capture_input_events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while let Ok(stale_event) = receiver_guard.try_recv() {
+                if pre_capture_guard.len() < MAX_PRE_CAPTURE_INPUT_EVENTS {
+                    pre_capture_guard.push(stale_event);
+                }
+            }
+        }
         let current_sequence = self
             .physical_input
             .last_pressed_key_snapshot()
@@ -144,7 +168,7 @@ impl Drop for CoordinatorHandle {
 }
 
 /// Spawns the background coordinator thread managing focus switching, execution, and kill-switches.
-pub fn start_coordinator(config: CoordinatorStartConfig) -> CoordinatorHandle {
+pub fn start_coordinator(mut config: CoordinatorStartConfig) -> CoordinatorHandle {
     let (command_sender, command_receiver) =
         mpsc::sync_channel::<CoordinatorCommand>(MAX_COMMAND_QUEUE_CAPACITY);
     let shared_snapshot = Arc::new(RwLock::new(CoordinatorSnapshot {
@@ -152,10 +176,16 @@ pub fn start_coordinator(config: CoordinatorStartConfig) -> CoordinatorHandle {
         ..CoordinatorSnapshot::default()
     }));
     let shared_compile_results = Arc::new(RwLock::new(HashMap::new()));
+    let shared_input_event_receiver = config
+        .input_event_receiver
+        .take()
+        .map(|receiver| Arc::new(Mutex::new(receiver)));
     let key_capture = Arc::new(KeyCaptureState {
         is_capturing: AtomicBool::new(false),
         baseline_sequence: AtomicU64::new(0),
         captured_key: Mutex::new(None),
+        shared_input_event_receiver,
+        pre_capture_input_events: Mutex::new(Vec::new()),
     });
     let physical_input = Arc::clone(&config.physical_input);
     let shutdown_flag = Arc::clone(&config.shutdown_flag);
@@ -189,3 +219,7 @@ pub fn start_coordinator(config: CoordinatorStartConfig) -> CoordinatorHandle {
 #[cfg(test)]
 #[path = "coordinator_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coordinator_hardening_tests.rs"]
+mod hardening_tests;

@@ -2,8 +2,8 @@ use clickforge_sdk::{InputTrigger, KeyCode, MouseButton};
 
 use super::*;
 use crate::models::{
-    BlockId, CustomBlockColor, CustomBlockDefinition, StatementBlock, StatementKind, TriggerBlock,
-    VisualProgram,
+    BlockId, ComparisonOperator, ConditionExpr, CustomBlockColor, CustomBlockDefinition,
+    StatementBlock, StatementKind, TriggerBlock, VisualProgram,
 };
 
 #[test]
@@ -175,4 +175,69 @@ fn generates_mouse_hold_while_pressed_and_nested_custom_tile_helpers() {
     assert!(generated_source.contains("script_context.mouse_up(MouseButton::Left)?;"));
     assert!(!generated_source.contains(".unwrap()"));
     assert!(!generated_source.contains(".expect("));
+}
+
+#[test]
+fn generates_tile_flow_for_break_and_stop_and_initializes_rising_edge_state() {
+    let mut break_tile = CustomBlockDefinition::from_statements(
+        "Break Helper",
+        "Breaks out of caller loop",
+        CustomBlockColor::Coral,
+        vec![StatementBlock {
+            id: BlockId(1),
+            kind: StatementKind::BreakLoop,
+        }],
+    );
+    break_tile.id = "tile-break".to_string();
+
+    let mut stop_tile = CustomBlockDefinition::from_statements(
+        "Stop Helper",
+        "Stops the entire script",
+        CustomBlockColor::Amber,
+        vec![StatementBlock {
+            id: BlockId(1),
+            kind: StatementKind::StopScript,
+        }],
+    );
+    stop_tile.id = "tile-stop".to_string();
+
+    let mut script = ScriptDocument::new_building_upgrade_template();
+    script.visual_program = VisualProgram::new(TriggerBlock::OnInputToggle {
+        trigger_input: InputTrigger::Key(KeyCode::F7),
+        additional_held_inputs: Vec::new(),
+    });
+    let call_break = script
+        .visual_program
+        .create_block(StatementKind::RunCustomBlock {
+            custom_block_id: "tile-break".to_string(),
+            cached_name: "Break Helper".to_string(),
+        });
+    script
+        .visual_program
+        .append_root_block(StatementKind::RepeatCount {
+            repeat_count: 3,
+            body_blocks: vec![call_break],
+        });
+    script
+        .visual_program
+        .append_root_block(StatementKind::RunCustomBlock {
+            custom_block_id: "tile-stop".to_string(),
+            cached_name: "Stop Helper".to_string(),
+        });
+    script
+        .visual_program
+        .append_root_block(StatementKind::BreakLoop);
+
+    let generated = generate_rust_source_with_custom_blocks(&script, &[break_tile, stop_tile]);
+    assert!(
+        generated
+            .contains("let mut was_trigger_pressed = script_context.is_key_pressed(KeyCode::F7)?;")
+    );
+    assert!(generated.contains("enum TileFlow {"));
+    assert!(generated.contains("-> ScriptResult<TileFlow>"));
+    assert!(generated.contains("return Ok(TileFlow::BreakLoop);"));
+    assert!(generated.contains("return Ok(TileFlow::StopScript);"));
+    assert!(generated.contains("TileFlow::BreakLoop => break,"));
+    assert!(generated.contains("TileFlow::StopScript => return Ok(()),"));
+    assert!(generated.contains("is_toggle_active = false;\n            continue;"));
 }

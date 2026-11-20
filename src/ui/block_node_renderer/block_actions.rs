@@ -1,4 +1,4 @@
-use egui::{Button, Color32, CornerRadius, Id, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, Button, Color32, CornerRadius, FontId, Id, Rect, Sense, Ui, pos2, vec2};
 
 use crate::models::{
     BlockId, BlockSlotTarget, CustomBlockDefinition, StatementBlock, StatementKind,
@@ -10,11 +10,93 @@ use crate::ui::block_node_renderer::geometry::{
 use crate::ui::block_node_renderer::{BlockNavigationSlots, BlockRenderMutation};
 use crate::ui::theme::{
     CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, STATUS_DANGER_SOLID, TEXT_PRIMARY,
-    rich_semibold,
+    font_family_semibold, rich_semibold,
 };
 
 const HOVER_ACTION_SIZE_PX: f32 = 20.0;
 const HOVER_ACTION_GAP_PX: f32 = 4.0;
+const DELETE_BUTTON_RIGHT_INSET_PX: f32 = 16.0;
+const WARNING_BADGE_SIZE_PX: f32 = 18.0;
+const WARNING_BADGE_RADIUS_PX: f32 = 8.0;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TrailingActionRects {
+    pub(super) warning_badge_rect: Rect,
+    pub(super) duplicate_rect: Rect,
+    pub(super) delete_rect: Rect,
+}
+
+/// Computes non-overlapping screen rects for `!` warning, Duplicate, and Delete controls.
+pub(super) fn compute_trailing_action_rects(header_rect: Rect) -> TrailingActionRects {
+    let notch_px = FULL_BLOCK_GEOMETRY.notch_depth_px;
+    let center_y_px = header_rect.min.y + notch_px + (header_rect.height() - notch_px) * 0.5;
+    let button_size = vec2(HOVER_ACTION_SIZE_PX, HOVER_ACTION_SIZE_PX);
+    let delete_rect = Rect::from_center_size(
+        pos2(
+            header_rect.max.x - DELETE_BUTTON_RIGHT_INSET_PX,
+            center_y_px,
+        ),
+        button_size,
+    );
+    let duplicate_center_x_px =
+        delete_rect.min.x - HOVER_ACTION_GAP_PX - (HOVER_ACTION_SIZE_PX * 0.5);
+    let duplicate_rect =
+        Rect::from_center_size(pos2(duplicate_center_x_px, center_y_px), button_size);
+    let warning_center_x_px =
+        duplicate_rect.min.x - HOVER_ACTION_GAP_PX - (WARNING_BADGE_SIZE_PX * 0.5);
+    let warning_badge_rect = Rect::from_center_size(
+        pos2(warning_center_x_px, center_y_px),
+        vec2(WARNING_BADGE_SIZE_PX, WARNING_BADGE_SIZE_PX),
+    );
+    TrailingActionRects {
+        warning_badge_rect,
+        duplicate_rect,
+        delete_rect,
+    }
+}
+
+/// Returns true when the pointer currently hovers any visible trailing control on the header.
+pub(super) fn is_pointer_over_trailing_controls(
+    ui: &Ui,
+    header_rect: Rect,
+    is_hovered: bool,
+    has_warning_badge: bool,
+) -> bool {
+    let rects = compute_trailing_action_rects(header_rect);
+    let over_warning = has_warning_badge && ui.rect_contains_pointer(rects.warning_badge_rect);
+    let over_hover_buttons = is_hovered
+        && (ui.rect_contains_pointer(rects.duplicate_rect)
+            || ui.rect_contains_pointer(rects.delete_rect));
+    over_warning || over_hover_buttons
+}
+
+/// Paints the persistent `!` validation warning badge cleanly left of the Duplicate slot.
+pub(super) fn paint_validation_warning_badge(
+    ui: &mut Ui,
+    block_id: BlockId,
+    header_rect: Rect,
+    error_text: &str,
+) {
+    let badge_rect = compute_trailing_action_rects(header_rect).warning_badge_rect;
+    let response = ui.interact(
+        badge_rect,
+        Id::unique(("blk_warn", block_id.0)),
+        Sense::click(),
+    );
+    ui.painter().circle_filled(
+        badge_rect.center(),
+        WARNING_BADGE_RADIUS_PX,
+        STATUS_DANGER_SOLID,
+    );
+    ui.painter().text(
+        badge_rect.center(),
+        Align2::CENTER_CENTER,
+        "!",
+        FontId::new(11.5, font_family_semibold()),
+        TEXT_PRIMARY,
+    );
+    response.on_hover_text(error_text);
+}
 
 /// Renders the trailing hover-revealed Duplicate and Delete buttons on a statement block.
 pub(super) fn render_hover_trailing_actions(
@@ -24,13 +106,9 @@ pub(super) fn render_hover_trailing_actions(
     duplicate_slot: BlockSlotTarget,
     mutations: &mut Vec<BlockRenderMutation>,
 ) {
-    let notch_px = FULL_BLOCK_GEOMETRY.notch_depth_px;
-    let center_y_px = header_rect.min.y + notch_px + (header_rect.height() - notch_px) * 0.5;
-    let button_size = vec2(HOVER_ACTION_SIZE_PX, HOVER_ACTION_SIZE_PX);
-    let delete_rect =
-        Rect::from_center_size(pos2(header_rect.max.x - 16.0, center_y_px), button_size);
-    let duplicate_center_x = delete_rect.min.x - HOVER_ACTION_GAP_PX - (HOVER_ACTION_SIZE_PX * 0.5);
-    let duplicate_rect = Rect::from_center_size(pos2(duplicate_center_x, center_y_px), button_size);
+    let rects = compute_trailing_action_rects(header_rect);
+    let duplicate_rect = rects.duplicate_rect;
+    let delete_rect = rects.delete_rect;
 
     let idle_fill = Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 76);
     let duplicate_response = ui
@@ -162,4 +240,26 @@ fn add_menu_item(ui: &mut Ui, label: &str, color: Color32, is_enabled: bool) -> 
         Button::new(rich_semibold(label, FONT_SIZE_SMALL_PX, color)).frame(false),
     )
     .clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warning_badge_sits_strictly_left_of_duplicate_and_delete_buttons() {
+        let header_rect = Rect::from_min_max(pos2(100.0, 40.0), pos2(420.0, 78.0));
+        let rects = compute_trailing_action_rects(header_rect);
+
+        assert!(
+            rects.warning_badge_rect.max.x < rects.duplicate_rect.min.x,
+            "warning badge must sit strictly left of Duplicate button"
+        );
+        assert!(
+            rects.duplicate_rect.max.x < rects.delete_rect.min.x,
+            "Duplicate button must sit strictly left of Delete button"
+        );
+        assert!(!rects.warning_badge_rect.intersects(rects.delete_rect));
+        assert!(!rects.warning_badge_rect.intersects(rects.duplicate_rect));
+    }
 }

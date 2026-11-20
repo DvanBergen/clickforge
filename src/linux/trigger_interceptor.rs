@@ -72,6 +72,15 @@ impl TriggerInterceptor {
         guard.active_spec
     }
 
+    /// Takes and clears the most recent grab or forwarding error recorded by the listener.
+    pub fn take_last_error(&self) -> Option<String> {
+        let mut guard = self
+            .sync_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.last_grab_error.take()
+    }
+
     /// Returns the desired interception spec requested by the coordinator (`None` on shutdown).
     pub(crate) fn desired_intercept_snapshot(&self) -> (Option<TriggerInterceptSpec>, u64) {
         if self.shutdown_flag.load(Ordering::Acquire) {
@@ -112,21 +121,25 @@ impl TriggerInterceptor {
     }
 
     /// Forces the desired spec back to `None` after a runtime forwarding or device error.
-    pub(crate) fn force_deactivate_on_error(&self, error_detail: String) {
-        let next_generation = self
-            .desired_generation
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1);
+    ///
+    /// Returns the newly assigned generation so the listener can align its applied generation
+    /// without re-running a redundant reconcile that would clear `last_grab_error`.
+    pub(crate) fn force_deactivate_on_error(&self, error_detail: String) -> u64 {
         let mut guard = self
             .sync_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.desired_spec = None;
         guard.active_spec = None;
-        guard.acknowledged_generation = next_generation;
         guard.last_grab_error = Some(error_detail);
+        let next_generation = self
+            .desired_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        guard.acknowledged_generation = next_generation;
         self.is_active_atomic.store(false, Ordering::Release);
         self.sync_condvar.notify_all();
+        next_generation
     }
 }
 
@@ -147,20 +160,16 @@ impl TriggerInterceptControl for TriggerInterceptor {
             }
         }
 
-        let target_generation = self
-            .desired_generation
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1);
-
         let mut guard = self
             .sync_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.desired_spec = spec;
         guard.last_grab_error = None;
-        if spec.is_none() {
-            self.is_active_atomic.store(false, Ordering::Release);
-        }
+        let target_generation = self
+            .desired_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
 
         let deadline = Instant::now() + Duration::from_millis(GRAB_SYNC_ACK_TIMEOUT_MS);
         while guard.acknowledged_generation < target_generation {
@@ -187,6 +196,14 @@ impl TriggerInterceptControl for TriggerInterceptor {
 
     fn is_intercept_active(&self) -> bool {
         self.is_active_atomic.load(Ordering::Acquire)
+    }
+
+    fn active_intercept(&self) -> Option<TriggerInterceptSpec> {
+        TriggerInterceptor::active_intercept(self)
+    }
+
+    fn take_last_error(&self) -> Option<String> {
+        TriggerInterceptor::take_last_error(self)
     }
 }
 
@@ -510,5 +527,97 @@ mod tests {
             }
         );
         assert!(!is_suppressed_trigger_held);
+    }
+
+    #[test]
+    fn set_intercept_and_listener_snapshot_never_drop_updates_under_lock_contention() {
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let interceptor = Arc::new(TriggerInterceptor::new(true, Arc::clone(&shutdown_flag)));
+        let listener_interceptor = Arc::clone(&interceptor);
+        let listener_shutdown = Arc::clone(&shutdown_flag);
+
+        let listener_thread = std::thread::spawn(move || {
+            let mut last_applied_generation: u64 = 0;
+            while !listener_shutdown.load(Ordering::Acquire) {
+                let current_generation = listener_interceptor.desired_generation();
+                if current_generation == last_applied_generation {
+                    std::hint::spin_loop();
+                    continue;
+                }
+                let (desired_spec, snapshot_generation) =
+                    listener_interceptor.desired_intercept_snapshot();
+                last_applied_generation = snapshot_generation;
+                listener_interceptor.report_applied_state(desired_spec, snapshot_generation, None);
+            }
+        });
+
+        let left_spec = TriggerInterceptSpec::new(InputTrigger::Mouse(MouseButton::Left), &[]);
+        let right_spec = TriggerInterceptSpec::new(
+            InputTrigger::Mouse(MouseButton::Right),
+            &[InputTrigger::Key(KeyCode::LeftShift)],
+        );
+
+        for iteration_index in 0..1_500u32 {
+            let requested_spec = match iteration_index % 3 {
+                0 => Some(left_spec),
+                1 => Some(right_spec),
+                _ => None,
+            };
+            let result = interceptor.set_intercept(requested_spec);
+            assert!(result.is_ok(), "iteration {iteration_index}: {result:?}");
+            assert_eq!(
+                interceptor.active_intercept(),
+                requested_spec,
+                "active_intercept diverged at iteration {iteration_index}"
+            );
+            assert_eq!(
+                interceptor.is_intercept_active(),
+                requested_spec.is_some(),
+                "is_intercept_active diverged at iteration {iteration_index}"
+            );
+        }
+
+        shutdown_flag.store(true, Ordering::Release);
+        let _ = listener_thread.join();
+    }
+
+    #[test]
+    fn force_deactivate_and_trait_methods_expose_active_spec_and_last_error() {
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let interceptor = TriggerInterceptor::new(true, shutdown_flag);
+        let trait_ref: &dyn TriggerInterceptControl = &interceptor;
+        let left_spec = TriggerInterceptSpec::new(InputTrigger::Mouse(MouseButton::Left), &[]);
+
+        interceptor.report_applied_state(Some(left_spec), 1, None);
+        assert_eq!(trait_ref.active_intercept(), Some(left_spec));
+        assert!(trait_ref.is_intercept_active());
+        assert_eq!(trait_ref.take_last_error(), None);
+
+        let error_generation =
+            interceptor.force_deactivate_on_error("uinput forwarding failed".to_string());
+        assert_eq!(error_generation, 1);
+        assert_eq!(trait_ref.active_intercept(), None);
+        assert!(!trait_ref.is_intercept_active());
+        assert_eq!(
+            interceptor.desired_intercept_snapshot(),
+            (None, error_generation)
+        );
+        assert_eq!(
+            trait_ref.take_last_error().as_deref(),
+            Some("uinput forwarding failed")
+        );
+        assert_eq!(trait_ref.take_last_error(), None);
+
+        // Deferred grab error recorded via report_applied_state is also surfaced via take_last_error.
+        interceptor.report_applied_state(
+            None,
+            error_generation.saturating_add(1),
+            Some("deferred grab failed".to_string()),
+        );
+        assert_eq!(
+            trait_ref.take_last_error().as_deref(),
+            Some("deferred grab failed")
+        );
+        assert_eq!(trait_ref.take_last_error(), None);
     }
 }

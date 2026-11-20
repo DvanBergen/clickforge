@@ -1,8 +1,8 @@
 mod step_builder;
 
 use egui::{
-    Align, Color32, CornerRadius, Frame, Id, Layout, Margin, Modal, Popup, Sense, Stroke, TextEdit,
-    Theme, Ui, vec2,
+    Align, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modal, Modifiers, Popup, Sense,
+    Stroke, TextEdit, Theme, Ui, vec2,
 };
 
 use crate::models::{
@@ -12,10 +12,10 @@ use crate::models::{
 use crate::ui::theme::{
     ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_PILL_PX,
     CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX, FONT_SIZE_SMALL_PX,
-    INK_ON_ACCENT, STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_TINT, STATUS_RUNNING_INK,
-    SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, build_styled_button,
-    custom_block_swatch_color, custom_block_visual_colors, paint_status_dot, rich_bold, rich_mono,
-    rich_semibold, truncate_display_text,
+    INK_ON_ACCENT, STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_SOLID, STATUS_DANGER_TINT,
+    STATUS_RUNNING_INK, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY,
+    build_styled_button, custom_block_swatch_color, custom_block_visual_colors, paint_status_dot,
+    rich_bold, rich_mono, rich_semibold, truncate_display_text,
 };
 
 use step_builder::render_steps_section;
@@ -36,26 +36,54 @@ pub struct CustomBlockModalState {
     pub is_open: bool,
     is_editing_existing: bool,
     pub(super) draft: CustomBlockDefinition,
+    initial_draft: CustomBlockDefinition,
+    is_confirming_discard: bool,
     should_focus_name_input: bool,
 }
 
 impl Default for CustomBlockModalState {
     fn default() -> Self {
+        let initial_draft = CustomBlockDefinition::new_empty("", "", CustomBlockColor::Coral);
         Self {
             is_open: false,
             is_editing_existing: false,
-            draft: CustomBlockDefinition::new_empty("", "", CustomBlockColor::Coral),
+            draft: initial_draft.clone(),
+            initial_draft,
+            is_confirming_discard: false,
             should_focus_name_input: false,
         }
     }
 }
 
 impl CustomBlockModalState {
+    /// Returns true when the current modal draft differs from the snapshot taken on modal open.
+    pub fn is_dirty(&self) -> bool {
+        self.draft.name != self.initial_draft.name
+            || self.draft.description != self.initial_draft.description
+            || self.draft.color != self.initial_draft.color
+            || self.draft.statements != self.initial_draft.statements
+    }
+
+    fn close(&mut self) {
+        self.is_open = false;
+        self.is_confirming_discard = false;
+    }
+
+    fn request_cancel_or_confirm(&mut self) {
+        if self.is_dirty() {
+            self.is_confirming_discard = true;
+        } else {
+            self.close();
+        }
+    }
+
     /// Opens the modal to create a brand-new blank custom tile.
     pub fn open_new_blank(&mut self, existing_tile_count: usize) {
         let default_name = format!("Custom Tile {}", existing_tile_count.saturating_add(1));
         self.draft = CustomBlockDefinition::new_empty(default_name, "", CustomBlockColor::Coral);
+        self.initial_draft = self.draft.clone();
         self.is_editing_existing = false;
+        self.is_confirming_discard = false;
         self.should_focus_name_input = true;
         self.is_open = true;
     }
@@ -82,7 +110,9 @@ impl CustomBlockModalState {
             CustomBlockColor::Coral,
             statements,
         );
+        self.initial_draft = self.draft.clone();
         self.is_editing_existing = false;
+        self.is_confirming_discard = false;
         self.should_focus_name_input = true;
         self.is_open = true;
     }
@@ -90,7 +120,9 @@ impl CustomBlockModalState {
     /// Opens the modal to edit an existing persisted custom tile definition in place.
     pub fn open_edit(&mut self, definition: &CustomBlockDefinition) {
         self.draft = definition.clone();
+        self.initial_draft = self.draft.clone();
         self.is_editing_existing = true;
+        self.is_confirming_discard = false;
         self.should_focus_name_input = true;
         self.is_open = true;
     }
@@ -138,14 +170,38 @@ pub fn render_custom_block_modal(
                 &validation_result,
                 modal_state.draft.total_block_count(),
             );
+            if modal_state.is_confirming_discard && !modal_state.is_dirty() {
+                modal_state.is_confirming_discard = false;
+            }
+            if modal_state.is_confirming_discard {
+                ui.add_space(8.0);
+                render_discard_confirmation_strip(ui, modal_state);
+            }
             ui.add_space(12.0);
             ui.separator();
             ui.add_space(10.0);
             render_modal_footer(ui, modal_state, validation_result.is_ok(), emitted_actions);
         });
 
-    if modal_response.should_close() && !was_popup_open {
-        modal_state.is_open = false;
+    if !modal_state.is_open || was_popup_open || modal_response.any_popup_open {
+        return;
+    }
+
+    let backdrop_clicked = modal_response.backdrop_response.clicked();
+    let escape_pressed = modal_response.is_top_modal
+        && egui_context.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+    let is_dirty = modal_state.is_dirty();
+
+    if backdrop_clicked && !is_dirty {
+        modal_state.close();
+        return;
+    }
+    if escape_pressed {
+        if !is_dirty {
+            modal_state.close();
+        } else {
+            modal_state.is_confirming_discard = !modal_state.is_confirming_discard;
+        }
     }
 }
 
@@ -317,6 +373,48 @@ fn render_validation_strip(
     }
 }
 
+fn render_discard_confirmation_strip(ui: &mut Ui, modal_state: &mut CustomBlockModalState) {
+    Frame::NONE
+        .fill(STATUS_DANGER_TINT)
+        .stroke(Stroke::new(1.0, STATUS_DANGER))
+        .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(rich_semibold(
+                    "Discard unsaved tile changes?",
+                    FONT_SIZE_SMALL_PX,
+                    STATUS_DANGER_INK,
+                ));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let keep_button = build_styled_button(
+                        rich_semibold("Keep Editing", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+                        SURFACE_ELEVATED,
+                        BORDER_STRONG,
+                        CORNER_RADIUS_SM_PX,
+                        vec2(96.0, 24.0),
+                    );
+                    if ui.add(keep_button).clicked() {
+                        modal_state.is_confirming_discard = false;
+                    }
+
+                    let discard_button = build_styled_button(
+                        rich_semibold("Discard", FONT_SIZE_SMALL_PX, Color32::WHITE),
+                        STATUS_DANGER_SOLID,
+                        Color32::TRANSPARENT,
+                        CORNER_RADIUS_SM_PX,
+                        vec2(72.0, 24.0),
+                    );
+                    if ui.add(discard_button).clicked() {
+                        modal_state.close();
+                    }
+                });
+            });
+        });
+}
+
 fn render_modal_footer(
     ui: &mut Ui,
     modal_state: &mut CustomBlockModalState,
@@ -343,7 +441,7 @@ fn render_modal_footer(
             finalized_tile.description = finalized_tile.description.trim().to_string();
             finalized_tile.touch_updated_timestamp();
             emitted_actions.push(CustomBlockModalAction::SaveCustomBlock(finalized_tile));
-            modal_state.is_open = false;
+            modal_state.close();
         }
 
         let cancel_button = build_styled_button(
@@ -354,7 +452,7 @@ fn render_modal_footer(
             vec2(78.0, 32.0),
         );
         if ui.add(cancel_button).clicked() {
-            modal_state.is_open = false;
+            modal_state.request_cancel_or_confirm();
         }
     });
 }
@@ -455,5 +553,27 @@ mod tests {
             },
         });
         assert!(validate_modal_draft(&edited_tile_a, true, &library).is_err());
+    }
+
+    #[test]
+    fn dirty_state_guards_cancel_behind_inline_discard_confirmation() {
+        let mut modal_state = CustomBlockModalState::default();
+        modal_state.open_new_blank(0);
+        assert!(!modal_state.is_dirty());
+
+        modal_state.request_cancel_or_confirm();
+        assert!(!modal_state.is_open);
+
+        modal_state.open_new_blank(0);
+        let new_step = modal_state.draft.create_block(StatementKind::DoNothing);
+        modal_state.draft.statements.push(new_step);
+        assert!(modal_state.is_dirty());
+
+        modal_state.request_cancel_or_confirm();
+        assert!(modal_state.is_open);
+        assert!(modal_state.is_confirming_discard);
+
+        modal_state.draft.statements.clear();
+        assert!(!modal_state.is_dirty());
     }
 }

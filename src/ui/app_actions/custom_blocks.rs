@@ -1,8 +1,11 @@
+use std::time::{Duration, Instant};
+
 use crate::models::{
-    CoordinatorCommand, CustomBlockDefinition, StatementBlock, StatementKind,
+    CoordinatorCommand, CustomBlockDefinition, MAX_CUSTOM_BLOCKS, StatementBlock, StatementKind,
     inspect_script_validation_with_custom_blocks, lookup_custom_block,
 };
-use crate::ui::app::ClickForgeWorkbenchApp;
+use crate::ui::app::{ClickForgeWorkbenchApp, DeletedCustomBlockUndoEntry};
+use crate::ui::app_actions::DELETE_UNDO_TOAST_DURATION_MS;
 use crate::ui::custom_block_modal::CustomBlockModalAction;
 
 impl ClickForgeWorkbenchApp {
@@ -20,7 +23,10 @@ impl ClickForgeWorkbenchApp {
     }
 
     pub(crate) fn open_custom_block_modal_for_new(&mut self) {
-        self.cancel_active_key_capture_for_modal();
+        if !self.ensure_custom_block_capacity() {
+            return;
+        }
+        self.cancel_active_key_capture();
         self.custom_block_modal_state
             .open_new_blank(self.custom_blocks.len());
     }
@@ -31,7 +37,7 @@ impl ClickForgeWorkbenchApp {
             self.show_toast("Custom tile no longer exists.", true);
             return;
         };
-        self.cancel_active_key_capture_for_modal();
+        self.cancel_active_key_capture();
         self.custom_block_modal_state.open_edit(&definition);
     }
 
@@ -40,6 +46,9 @@ impl ClickForgeWorkbenchApp {
         suggested_name: String,
         statements: Vec<StatementBlock>,
     ) {
+        if !self.ensure_custom_block_capacity() {
+            return;
+        }
         if statements.is_empty() {
             self.show_toast(
                 "Add at least one block before saving as a custom tile.",
@@ -47,15 +56,22 @@ impl ClickForgeWorkbenchApp {
             );
             return;
         }
-        self.cancel_active_key_capture_for_modal();
+        self.cancel_active_key_capture();
         self.custom_block_modal_state
             .open_from_statements(suggested_name, statements);
     }
 
-    fn cancel_active_key_capture_for_modal(&mut self) {
-        if self.active_key_capture.take().is_some() {
-            self.coordinator.cancel_key_capture();
+    pub(crate) fn ensure_custom_block_capacity(&mut self) -> bool {
+        if self.custom_blocks.len() < MAX_CUSTOM_BLOCKS {
+            return true;
         }
+        self.show_toast(
+            format!(
+                "Custom tile library limit ({MAX_CUSTOM_BLOCKS}) reached. Delete a tile before creating another."
+            ),
+            true,
+        );
+        false
     }
 
     pub(crate) fn save_custom_block_definition(&mut self, definition: CustomBlockDefinition) {
@@ -64,6 +80,7 @@ impl ClickForgeWorkbenchApp {
         match self.custom_block_repository.upsert(&definition) {
             Ok(updated_library) => {
                 self.custom_blocks = updated_library;
+                self.refresh_cached_custom_block_names_in_custom_blocks(&tile_id, &tile_name);
                 self.refresh_cached_custom_block_names_in_scripts(&tile_id, &tile_name);
                 let _ = self
                     .coordinator
@@ -79,9 +96,27 @@ impl ClickForgeWorkbenchApp {
     }
 
     pub(crate) fn delete_custom_block_by_id(&mut self, custom_block_id: &str) {
-        let tile_name = lookup_custom_block(&self.custom_blocks, custom_block_id)
-            .map(|definition| definition.name.clone())
-            .unwrap_or_else(|| "Custom Tile".to_string());
+        let Some(original_index) = self
+            .custom_blocks
+            .iter()
+            .position(|definition| definition.id == custom_block_id)
+        else {
+            return;
+        };
+        let removed_definition = self.custom_blocks[original_index].clone();
+        let tile_name = removed_definition.name.clone();
+        let dependent_tile_names: Vec<String> = self
+            .custom_blocks
+            .iter()
+            .filter(|entry| entry.id != custom_block_id)
+            .filter(|entry| {
+                entry
+                    .referenced_custom_block_ids()
+                    .iter()
+                    .any(|referenced_id| referenced_id == custom_block_id)
+            })
+            .map(|entry| entry.name.clone())
+            .collect();
 
         match self.custom_block_repository.delete(custom_block_id) {
             Ok(updated_library) => {
@@ -102,25 +137,81 @@ impl ClickForgeWorkbenchApp {
                             .any(|referenced_id| referenced_id == custom_block_id)
                     })
                     .count();
-                if affected_script_count > 0 {
-                    let script_word = if affected_script_count == 1 {
-                        "script"
-                    } else {
-                        "scripts"
-                    };
+                self.status_toast = None;
+                self.last_deleted_script = None;
+                self.last_deleted_custom_block = Some(DeletedCustomBlockUndoEntry {
+                    definition: removed_definition,
+                    original_index,
+                    affected_script_count,
+                    expires_at: Instant::now()
+                        + Duration::from_millis(DELETE_UNDO_TOAST_DURATION_MS),
+                });
+            }
+            Err(storage_error) => {
+                if !dependent_tile_names.is_empty() {
                     self.show_toast(
                         format!(
-                            "Deleted tile '{tile_name}' ({affected_script_count} {script_word} now reference a missing tile)."
+                            "Cannot delete '{tile_name}': still used by tile(s) {}.",
+                            dependent_tile_names.join(", ")
                         ),
                         true,
                     );
                 } else {
-                    self.show_toast(format!("Deleted custom tile '{tile_name}'."), false);
+                    self.show_toast(format!("Delete tile failed: {storage_error}"), true);
                 }
             }
-            Err(storage_error) => {
-                self.show_toast(format!("Delete tile failed: {storage_error}"), true);
+        }
+    }
+
+    pub(crate) fn restore_last_deleted_custom_block(&mut self) {
+        let Some(deleted_entry) = self.last_deleted_custom_block.take() else {
+            return;
+        };
+        let restored_definition = deleted_entry.definition;
+        let restored_name = restored_definition.name.clone();
+        let insert_index = deleted_entry.original_index.min(self.custom_blocks.len());
+
+        let mut candidate_library = self.custom_blocks.clone();
+        candidate_library.insert(insert_index, restored_definition.clone());
+        match self.custom_block_repository.save_all(&candidate_library) {
+            Ok(()) => {
+                self.custom_blocks = candidate_library;
+                let _ = self
+                    .coordinator
+                    .send_command(CoordinatorCommand::SyncCustomBlocks(
+                        self.custom_blocks.clone(),
+                    ));
+                self.show_toast(format!("Restored custom tile '{restored_name}'."), false);
             }
+            Err(_) => match self.custom_block_repository.upsert(&restored_definition) {
+                Ok(updated_library) => {
+                    self.custom_blocks = updated_library;
+                    let _ = self
+                        .coordinator
+                        .send_command(CoordinatorCommand::SyncCustomBlocks(
+                            self.custom_blocks.clone(),
+                        ));
+                    self.show_toast(format!("Restored custom tile '{restored_name}'."), false);
+                }
+                Err(storage_error) => {
+                    self.show_toast(format!("Restore custom tile failed: {storage_error}"), true);
+                }
+            },
+        }
+    }
+
+    fn refresh_cached_custom_block_names_in_custom_blocks(
+        &mut self,
+        custom_block_id: &str,
+        updated_name: &str,
+    ) {
+        let did_any_tile_change = propagate_cached_name_in_custom_blocks(
+            &mut self.custom_blocks,
+            custom_block_id,
+            updated_name,
+        );
+        if did_any_tile_change {
+            let _ = self.custom_block_repository.save_all(&self.custom_blocks);
         }
     }
 
@@ -144,15 +235,43 @@ impl ClickForgeWorkbenchApp {
                     .is_valid();
             if is_clean_and_valid {
                 script.touch_updated_timestamp();
-                let _ = self
+                if self
                     .repository
-                    .save_script_with_custom_blocks(script, &custom_blocks_snapshot);
-                let _ = self
-                    .coordinator
-                    .send_command(CoordinatorCommand::UpsertScript(script.clone()));
+                    .save_script_with_custom_blocks(script, &custom_blocks_snapshot)
+                    .is_ok()
+                {
+                    self.last_synced_scripts_by_id
+                        .insert(script.id.clone(), script.clone());
+                    let _ = self
+                        .coordinator
+                        .send_command(CoordinatorCommand::UpsertScript(script.clone()));
+                }
             }
         }
     }
+}
+
+pub(crate) fn propagate_cached_name_in_custom_blocks(
+    custom_blocks: &mut [CustomBlockDefinition],
+    target_custom_block_id: &str,
+    updated_name: &str,
+) -> bool {
+    let mut did_any_tile_change = false;
+    for definition in custom_blocks {
+        if definition.id == target_custom_block_id {
+            continue;
+        }
+        let did_tile_change = update_cached_custom_block_name_in_slice(
+            &mut definition.statements,
+            target_custom_block_id,
+            updated_name,
+        );
+        if did_tile_change {
+            definition.touch_updated_timestamp();
+            did_any_tile_change = true;
+        }
+    }
+    did_any_tile_change
 }
 
 fn update_cached_custom_block_name_in_slice(
@@ -211,8 +330,11 @@ fn update_cached_custom_block_name_in_slice(
 mod tests {
     use clickforge_sdk::{InputTrigger, MouseButton};
 
-    use super::update_cached_custom_block_name_in_slice;
-    use crate::models::{BlockId, ConditionExpr, StatementBlock, StatementKind};
+    use super::{propagate_cached_name_in_custom_blocks, update_cached_custom_block_name_in_slice};
+    use crate::models::{
+        BlockId, ConditionExpr, CustomBlockColor, CustomBlockDefinition, StatementBlock,
+        StatementKind,
+    };
 
     #[test]
     fn update_cached_custom_block_name_updates_nested_references_recursively() {
@@ -260,5 +382,42 @@ mod tests {
         } else {
             panic!("expected IfThenElse container");
         }
+    }
+
+    #[test]
+    fn propagate_cached_name_updates_other_custom_tiles_that_call_renamed_tile() {
+        let mut leaf_tile = CustomBlockDefinition::from_statements(
+            "Renamed Leaf",
+            "",
+            CustomBlockColor::Coral,
+            vec![StatementBlock {
+                id: BlockId(1),
+                kind: StatementKind::DoNothing,
+            }],
+        );
+        leaf_tile.id = "tile-leaf".to_string();
+
+        let mut parent_tile = CustomBlockDefinition::from_statements(
+            "Parent Combo",
+            "",
+            CustomBlockColor::Blue,
+            vec![StatementBlock {
+                id: BlockId(1),
+                kind: StatementKind::RunCustomBlock {
+                    custom_block_id: "tile-leaf".to_string(),
+                    cached_name: "Old Leaf".to_string(),
+                },
+            }],
+        );
+        parent_tile.id = "tile-parent".to_string();
+
+        let mut library = vec![leaf_tile, parent_tile];
+        let did_change =
+            propagate_cached_name_in_custom_blocks(&mut library, "tile-leaf", "Renamed Leaf");
+        assert!(did_change);
+        assert!(matches!(
+            &library[1].statements[0].kind,
+            StatementKind::RunCustomBlock { cached_name, .. } if cached_name == "Renamed Leaf"
+        ));
     }
 }

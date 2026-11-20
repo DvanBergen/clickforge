@@ -1,7 +1,7 @@
 use clickforge_sdk::{InputTrigger, KeyCode, MouseButton};
 
 use super::*;
-use crate::models::blocks::TriggerBlock;
+use crate::models::blocks::{TriggerBlock, VisualProgram};
 use crate::models::custom_blocks::{CustomBlockColor, CustomBlockDefinition};
 use crate::models::target::GameTargetRule;
 
@@ -195,4 +195,119 @@ fn custom_block_validation_catches_missing_cyclic_and_kill_switch_collision() {
 
     let valid_library = [outer_tile, clean_inner];
     assert!(validate_script_with_custom_blocks(&script, &valid_library).is_ok());
+}
+
+#[test]
+fn duplicate_trigger_inputs_and_excessive_condition_nesting_are_rejected() {
+    let mut script = ScriptDocument::new_building_upgrade_template();
+    script.kill_switch_key = Some(KeyCode::F8);
+    script.visual_program.trigger = TriggerBlock::WhileInputHeld {
+        trigger_input: InputTrigger::Mouse(MouseButton::Left),
+        additional_held_inputs: vec![
+            InputTrigger::Mouse(MouseButton::Left),
+            InputTrigger::Key(KeyCode::LeftShift),
+            InputTrigger::Key(KeyCode::LeftShift),
+        ],
+    };
+
+    let duplicate_report = inspect_script_validation(&script);
+    assert!(duplicate_report.has_issue(ValidationIssueCode::DuplicateTriggerInput));
+
+    script.visual_program.trigger = TriggerBlock::WhileInputHeld {
+        trigger_input: InputTrigger::Mouse(MouseButton::Left),
+        additional_held_inputs: vec![InputTrigger::Key(KeyCode::LeftShift)],
+    };
+
+    let mut nested_condition = ConditionExpr::IsInputPressed {
+        input: InputTrigger::Key(KeyCode::E),
+    };
+    for _depth_index in 0..MAX_CONDITION_TREE_DEPTH {
+        nested_condition = ConditionExpr::Not {
+            inner_condition: Box::new(nested_condition),
+        };
+    }
+    assert_eq!(nested_condition.nesting_depth(), MAX_CONDITION_TREE_DEPTH);
+
+    let max_valid_block_id = script
+        .visual_program
+        .append_root_block(StatementKind::IfThen {
+            condition: nested_condition.clone(),
+            then_blocks: Vec::new(),
+        });
+    assert!(inspect_script_validation(&script).is_valid());
+
+    let too_deep_condition = ConditionExpr::Not {
+        inner_condition: Box::new(nested_condition),
+    };
+    assert_eq!(
+        too_deep_condition.nesting_depth(),
+        MAX_CONDITION_TREE_DEPTH + 1
+    );
+    if let Some(block) = script.visual_program.find_block_mut(max_valid_block_id) {
+        block.kind = StatementKind::IfThen {
+            condition: too_deep_condition,
+            then_blocks: Vec::new(),
+        };
+    }
+    let depth_report = inspect_script_validation(&script);
+    assert!(depth_report.has_issue(ValidationIssueCode::ConditionNestingTooDeep));
+}
+
+#[test]
+fn move_block_validates_target_slot_before_removal_and_rejects_noop_moves() {
+    use crate::models::blocks::BlockSlotTarget;
+
+    let mut program = VisualProgram::new(TriggerBlock::LoopWhileActive);
+    let first_id = program.append_root_block(StatementKind::DoNothing);
+    let second_id = program.append_root_block(StatementKind::WaitFixed { delay_ms: 10 });
+    let loop_id = program.append_root_block(StatementKind::RepeatCount {
+        repeat_count: 2,
+        body_blocks: Vec::new(),
+    });
+    let nested_id = program.create_block(StatementKind::KeyTap {
+        key_code: KeyCode::E,
+        hold_duration_ms: 10,
+    });
+    let nested_block_id = nested_id.id;
+    assert!(program.insert_block(
+        BlockSlotTarget::LoopBody {
+            parent_block_id: loop_id,
+            insert_index: 0,
+        },
+        nested_id,
+    ));
+
+    // Invalid target slot (ElseBranch on a RepeatCount or nonexistent parent) must NOT relocate nested_block_id to root.
+    assert!(!program.move_block(
+        nested_block_id,
+        BlockSlotTarget::ElseBranch {
+            parent_block_id: loop_id,
+            insert_index: 0,
+        },
+    ));
+    assert!(!program.move_block(
+        nested_block_id,
+        BlockSlotTarget::LoopBody {
+            parent_block_id: BlockId(99_999),
+            insert_index: 0,
+        },
+    ));
+    assert_eq!(program.statements.len(), 3);
+    assert!(matches!(
+        &program.statements[2].kind,
+        StatementKind::RepeatCount { body_blocks, .. }
+            if body_blocks.len() == 1 && body_blocks[0].id == nested_block_id
+    ));
+
+    // No-op same-parent moves (insert before self, right after self, or past end for last block) must return false.
+    assert!(!program.move_block(first_id, BlockSlotTarget::Root { insert_index: 0 }));
+    assert!(!program.move_block(first_id, BlockSlotTarget::Root { insert_index: 1 }));
+    assert!(!program.move_block(second_id, BlockSlotTarget::Root { insert_index: 1 }));
+    assert!(!program.move_block(second_id, BlockSlotTarget::Root { insert_index: 2 }));
+    assert!(!program.move_block(loop_id, BlockSlotTarget::Root { insert_index: 99 }));
+
+    // Real reorder move must still succeed.
+    assert!(program.move_block(first_id, BlockSlotTarget::Root { insert_index: 2 }));
+    assert_eq!(program.statements[0].id, second_id);
+    assert_eq!(program.statements[1].id, first_id);
 }

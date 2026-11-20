@@ -1,3 +1,5 @@
+mod input_events;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -5,23 +7,24 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use clickforge_sdk::{InputTrigger, KeyCode};
+use clickforge_sdk::KeyCode;
 
 use crate::engine::coordinator::{CoordinatorStartConfig, KeyCaptureState, WindowSnapshotProvider};
+use crate::engine::coordinator_intercept::{InterceptCandidate, InterceptCoordinator};
 use crate::engine::coordinator_telemetry::CoordinatorTelemetryStore;
+use crate::engine::rust_compiler::compute_text_hash;
 use crate::engine::rust_script_runner::default_script_build_cache_dir;
 use crate::engine::worker_supervisor::{
-    RustWorkerLaunchOutcome, ScriptWorkerSupervisor, WorkerEvent, compute_custom_blocks_hash,
-    compute_script_revision_hash,
+    RustWorkerLaunchOutcome, ScriptWorkerSupervisor, WorkerLifecycleEvent, WorkerTelemetryEvent,
+    compute_custom_blocks_hash, compute_script_revision_hash,
 };
 use crate::models::{
     ActiveWindowSnapshot, CompileResultSnapshot, CoordinatorCommand, CoordinatorSnapshot,
     CustomBlockDefinition, InputSink, PhysicalInputReader, ScriptDocument, ScriptExecutionPhase,
-    ScriptMode, TelemetryLevel, TriggerInterceptControl, TriggerInterceptSpec,
-    validate_script_with_custom_blocks,
+    ScriptMode, TelemetryLevel, TriggerInterceptSpec, validate_script_with_custom_blocks,
 };
 
-const MAX_WORKER_EVENT_QUEUE_CAPACITY: usize = 512;
+const MAX_WORKER_TELEMETRY_QUEUE_CAPACITY: usize = 512;
 const COORDINATOR_TICK_INTERVAL_MS: u64 = 10;
 const WINDOW_REFRESH_INTERVAL_MS: u64 = 750;
 
@@ -34,16 +37,14 @@ pub(crate) struct CoordinatorLoop {
     polled_arm_key_state: HashMap<KeyCode, bool>,
     supervisor: ScriptWorkerSupervisor,
     telemetry: CoordinatorTelemetryStore,
-    current_intercept: Option<TriggerInterceptSpec>,
-    failed_intercept_attempt: Option<TriggerInterceptSpec>,
+    intercept_coordinator: InterceptCoordinator,
     input_sink: Arc<dyn InputSink>,
     physical_input: Arc<dyn PhysicalInputReader>,
-    trigger_intercept: Arc<dyn TriggerInterceptControl>,
     window_snapshot_provider: WindowSnapshotProvider,
-    input_event_receiver: Option<Receiver<(InputTrigger, bool)>>,
     focus_event_receiver: Option<Receiver<ActiveWindowSnapshot>>,
     command_receiver: Receiver<CoordinatorCommand>,
-    worker_event_receiver: Receiver<WorkerEvent>,
+    worker_lifecycle_receiver: Receiver<WorkerLifecycleEvent>,
+    worker_telemetry_receiver: Receiver<WorkerTelemetryEvent>,
     shutdown_flag: Arc<AtomicBool>,
     self_window_active_flag: Arc<AtomicBool>,
     key_capture: Arc<KeyCaptureState>,
@@ -57,12 +58,18 @@ impl CoordinatorLoop {
         shared_compile_results: Arc<RwLock<HashMap<String, CompileResultSnapshot>>>,
         key_capture: Arc<KeyCaptureState>,
     ) -> Self {
-        let (worker_event_sender, worker_event_receiver) =
-            mpsc::sync_channel::<WorkerEvent>(MAX_WORKER_EVENT_QUEUE_CAPACITY);
+        let (worker_lifecycle_sender, worker_lifecycle_receiver) =
+            mpsc::channel::<WorkerLifecycleEvent>();
+        let (worker_telemetry_sender, worker_telemetry_receiver) =
+            mpsc::sync_channel::<WorkerTelemetryEvent>(MAX_WORKER_TELEMETRY_QUEUE_CAPACITY);
         let cache_dir = config
             .script_build_cache_dir
             .unwrap_or_else(default_script_build_cache_dir);
-        let supervisor = ScriptWorkerSupervisor::new(cache_dir, worker_event_sender);
+        let supervisor = ScriptWorkerSupervisor::new(
+            cache_dir,
+            worker_lifecycle_sender,
+            worker_telemetry_sender,
+        );
         let telemetry = CoordinatorTelemetryStore::new(
             config.input_status,
             shared_snapshot,
@@ -70,6 +77,7 @@ impl CoordinatorLoop {
             config.on_tray_state_changed,
             config.on_ui_repaint_needed,
         );
+        let intercept_coordinator = InterceptCoordinator::new(config.trigger_intercept);
 
         let initial_custom_blocks_hash = compute_custom_blocks_hash(&config.initial_custom_blocks);
         let mut coordinator = Self {
@@ -81,16 +89,14 @@ impl CoordinatorLoop {
             polled_arm_key_state: HashMap::new(),
             supervisor,
             telemetry,
-            current_intercept: None,
-            failed_intercept_attempt: None,
+            intercept_coordinator,
             input_sink: config.input_sink,
             physical_input: config.physical_input,
-            trigger_intercept: config.trigger_intercept,
             window_snapshot_provider: config.window_snapshot_provider,
-            input_event_receiver: config.input_event_receiver,
             focus_event_receiver: config.focus_event_receiver,
             command_receiver,
-            worker_event_receiver,
+            worker_lifecycle_receiver,
+            worker_telemetry_receiver,
             shutdown_flag: config.shutdown_flag,
             self_window_active_flag: config.self_window_active_flag,
             key_capture,
@@ -151,17 +157,7 @@ impl CoordinatorLoop {
                 script_id,
                 is_enabled,
             } => self.apply_set_script_enabled(&script_id, is_enabled),
-            CoordinatorCommand::CompileRustScript(script) => {
-                self.supervisor.clear_failed_compile(&script.id);
-                self.telemetry.set_status_fields(
-                    &script.id,
-                    ScriptExecutionPhase::Compiling,
-                    false,
-                    false,
-                    None,
-                );
-                self.supervisor.spawn_background_compile(script);
-            }
+            CoordinatorCommand::CompileRustScript(script) => self.apply_compile_rust_script(script),
             CoordinatorCommand::EmergencyStopAll { reason } => self.trigger_emergency_stop(&reason),
             CoordinatorCommand::DisableAllScripts => {
                 for script in &mut self.scripts {
@@ -178,7 +174,7 @@ impl CoordinatorLoop {
             CoordinatorCommand::ClearEmergencyStop => {
                 self.telemetry.clear_emergency_stop();
                 self.self_stopped_revision_by_id.clear();
-                self.failed_intercept_attempt = None;
+                self.intercept_coordinator.clear_failed_attempt();
                 self.telemetry.record_log(
                     TelemetryLevel::Info,
                     None,
@@ -193,8 +189,34 @@ impl CoordinatorLoop {
         self.telemetry.mark_dirty();
     }
 
+    fn apply_compile_rust_script(&mut self, script: ScriptDocument) {
+        let draft_source_hash = compute_text_hash(&script.rust_source);
+        self.supervisor
+            .clear_failed_compile_if_matching(&script.id, draft_source_hash);
+
+        let is_unsaved_check_against_running_worker = self
+            .supervisor
+            .has_running_worker(&script.id)
+            && self
+                .scripts
+                .iter()
+                .find(|existing| existing.id == script.id)
+                .is_some_and(|saved| compute_text_hash(&saved.rust_source) != draft_source_hash);
+
+        if !is_unsaved_check_against_running_worker {
+            self.telemetry.set_status_fields(
+                &script.id,
+                ScriptExecutionPhase::Compiling,
+                false,
+                false,
+                None,
+            );
+        }
+        self.supervisor.spawn_background_compile(script);
+    }
+
     fn apply_sync_scripts(&mut self, incoming_scripts: Vec<ScriptDocument>) {
-        self.failed_intercept_attempt = None;
+        self.intercept_coordinator.clear_failed_attempt();
         let incoming_ids: Vec<String> = incoming_scripts
             .iter()
             .map(|item| item.id.clone())
@@ -226,7 +248,7 @@ impl CoordinatorLoop {
         self.custom_blocks_hash = compute_custom_blocks_hash(&updated_custom_blocks);
         self.custom_blocks = Arc::new(updated_custom_blocks);
         self.self_stopped_revision_by_id.clear();
-        self.failed_intercept_attempt = None;
+        self.intercept_coordinator.clear_failed_attempt();
         self.telemetry.record_log(
             TelemetryLevel::Info,
             None,
@@ -283,132 +305,6 @@ impl CoordinatorLoop {
         self.self_stopped_revision_by_id.remove(script_id);
     }
 
-    fn drain_input_events(&mut self) {
-        let mut received_events = Vec::new();
-        if let Some(receiver) = self.input_event_receiver.as_ref() {
-            while let Ok(event) = receiver.try_recv() {
-                received_events.push(event);
-            }
-        }
-        for (input_trigger, is_pressed) in received_events {
-            if is_pressed && let InputTrigger::Key(pressed_key) = input_trigger {
-                self.handle_physical_key_press(pressed_key);
-            }
-        }
-    }
-
-    fn poll_physical_key_fallbacks(&mut self) {
-        if self.key_capture.is_capturing.load(Ordering::SeqCst)
-            && let Some((captured_key, sequence)) = self.physical_input.last_pressed_key_snapshot()
-            && sequence > self.key_capture.baseline_sequence.load(Ordering::SeqCst)
-        {
-            self.complete_key_capture(captured_key);
-        }
-
-        if !self.telemetry.is_emergency_stopped()
-            && let Some((script_name, kill_key)) = self.find_pressed_kill_switch_polled()
-        {
-            self.trigger_emergency_stop(&format!(
-                "Hard Kill-Switch ({}) pressed for '{}'",
-                kill_key.display_label(),
-                script_name
-            ));
-            return;
-        }
-
-        if self.input_event_receiver.is_some()
-            || self.key_capture.is_capturing.load(Ordering::SeqCst)
-        {
-            return;
-        }
-        let arm_keys: Vec<KeyCode> = self
-            .scripts
-            .iter()
-            .filter(|script| script.is_enabled)
-            .filter_map(|script| script.arm_toggle_key)
-            .collect();
-        for arm_key in arm_keys {
-            let is_down = self.physical_input.is_key_pressed(arm_key);
-            let was_down = self
-                .polled_arm_key_state
-                .insert(arm_key, is_down)
-                .unwrap_or(false);
-            if is_down && !was_down {
-                self.toggle_scripts_bound_to_arm_key(arm_key);
-            }
-        }
-    }
-
-    fn handle_physical_key_press(&mut self, pressed_key: KeyCode) {
-        let kill_match = self
-            .scripts
-            .iter()
-            .find(|script| script.is_enabled && script.kill_switch_key == Some(pressed_key))
-            .map(|script| script.name.clone());
-        if let Some(script_name) = kill_match {
-            self.key_capture.is_capturing.store(false, Ordering::SeqCst);
-            if !self.telemetry.is_emergency_stopped() {
-                self.trigger_emergency_stop(&format!(
-                    "Hard Kill-Switch ({}) pressed for '{}'",
-                    pressed_key.display_label(),
-                    script_name
-                ));
-            }
-            return;
-        }
-        if self.key_capture.is_capturing.load(Ordering::SeqCst) {
-            self.complete_key_capture(pressed_key);
-            return;
-        }
-        self.toggle_scripts_bound_to_arm_key(pressed_key);
-    }
-
-    fn complete_key_capture(&mut self, pressed_key: KeyCode) {
-        self.key_capture.is_capturing.store(false, Ordering::SeqCst);
-        if let Ok(mut guard) = self.key_capture.captured_key.lock() {
-            *guard = (pressed_key != KeyCode::Escape).then_some(pressed_key);
-        }
-        self.telemetry.notify_ui_repaint();
-    }
-
-    fn find_pressed_kill_switch_polled(&self) -> Option<(String, KeyCode)> {
-        for script in &self.scripts {
-            let Some(kill_key) = script.kill_switch_key.filter(|_| script.is_enabled) else {
-                continue;
-            };
-            if self.physical_input.is_key_pressed(kill_key) {
-                return Some((script.name.clone(), kill_key));
-            }
-        }
-        None
-    }
-
-    fn toggle_scripts_bound_to_arm_key(&mut self, arm_key: KeyCode) {
-        let matches: Vec<(String, String)> = self
-            .scripts
-            .iter()
-            .filter(|script| script.is_enabled && script.arm_toggle_key == Some(arm_key))
-            .map(|script| (script.id.clone(), script.name.clone()))
-            .collect();
-        for (script_id, script_name) in matches {
-            let next_armed = !self
-                .arm_toggle_by_id
-                .get(&script_id)
-                .copied()
-                .unwrap_or(true);
-            self.arm_toggle_by_id.insert(script_id.clone(), next_armed);
-            let state_label = if next_armed { "armed" } else { "disarmed" };
-            self.telemetry.record_log(
-                TelemetryLevel::Info,
-                Some(script_id),
-                format!(
-                    "Script '{script_name}' {state_label} via {}.",
-                    arm_key.display_label()
-                ),
-            );
-        }
-    }
-
     fn drain_focus_events(&mut self) {
         let mut latest_window: Option<ActiveWindowSnapshot> = None;
         if let Some(receiver) = self.focus_event_receiver.as_ref() {
@@ -431,29 +327,18 @@ impl CoordinatorLoop {
     }
 
     fn drain_worker_events(&mut self) {
-        while let Ok(worker_event) = self.worker_event_receiver.try_recv() {
-            self.handle_worker_event(worker_event);
+        // Always drain non-droppable lifecycle events first before telemetry events.
+        while let Ok(lifecycle_event) = self.worker_lifecycle_receiver.try_recv() {
+            self.handle_worker_lifecycle_event(lifecycle_event);
+        }
+        while let Ok(telemetry_event) = self.worker_telemetry_receiver.try_recv() {
+            self.handle_worker_telemetry_event(telemetry_event);
         }
     }
 
-    fn handle_worker_event(&mut self, worker_event: WorkerEvent) {
-        match worker_event {
-            WorkerEvent::ActiveBlockChanged {
-                script_id,
-                block_id,
-            } => self.telemetry.record_active_block(&script_id, block_id),
-            WorkerEvent::DelaySampled {
-                script_id,
-                delay_ms,
-            } => self.telemetry.record_delay_sample(&script_id, delay_ms),
-            WorkerEvent::ActionExecuted { script_id } => {
-                self.telemetry.record_action_executed(&script_id);
-            }
-            WorkerEvent::LogMessage { script_id, message } => {
-                self.telemetry
-                    .record_log(TelemetryLevel::Info, Some(script_id), message);
-            }
-            WorkerEvent::WorkerExited {
+    fn handle_worker_lifecycle_event(&mut self, lifecycle_event: WorkerLifecycleEvent) {
+        match lifecycle_event {
+            WorkerLifecycleEvent::WorkerExited {
                 script_id,
                 revision_hash,
                 stopped_by_block,
@@ -465,15 +350,6 @@ impl CoordinatorLoop {
                 {
                     self.supervisor.stop_worker_for_script(&script_id);
                 }
-                if stopped_by_block {
-                    self.self_stopped_revision_by_id
-                        .insert(script_id.clone(), revision_hash);
-                    self.telemetry.record_log(
-                        TelemetryLevel::Info,
-                        Some(script_id.clone()),
-                        "Script halted cleanly via Stop Script block.".to_string(),
-                    );
-                }
                 if let Some(error_text) = error_message {
                     self.self_stopped_revision_by_id
                         .insert(script_id.clone(), revision_hash);
@@ -481,16 +357,80 @@ impl CoordinatorLoop {
                         .set_script_error(&script_id, error_text.clone());
                     self.telemetry
                         .record_log(TelemetryLevel::Error, Some(script_id), error_text);
+                    return;
+                }
+                if stopped_by_block {
+                    self.self_stopped_revision_by_id
+                        .insert(script_id.clone(), revision_hash);
+                    self.telemetry.set_status_fields(
+                        &script_id,
+                        ScriptExecutionPhase::Disabled,
+                        false,
+                        false,
+                        None,
+                    );
+                    let is_rust_mode = self
+                        .scripts
+                        .iter()
+                        .find(|script| script.id == script_id)
+                        .is_some_and(|script| script.mode == ScriptMode::AdvancedRust);
+                    let halt_message = if is_rust_mode {
+                        "Rust script exited cleanly."
+                    } else {
+                        "Script halted cleanly via Stop Script block."
+                    };
+                    self.telemetry.record_log(
+                        TelemetryLevel::Info,
+                        Some(script_id),
+                        halt_message.to_string(),
+                    );
                 }
             }
-            WorkerEvent::CompileFinished {
+            WorkerLifecycleEvent::CompileFinished {
                 script_id,
                 source_hash,
                 result,
             } => {
-                self.supervisor
-                    .record_compile_outcome(&script_id, source_hash, &result);
-                self.telemetry.record_compile_result(&script_id, result);
+                let saved_source_hash = self
+                    .scripts
+                    .iter()
+                    .find(|script| script.id == script_id)
+                    .map(|script| compute_text_hash(&script.rust_source));
+                let is_known_script = saved_source_hash.is_some();
+                if !self.supervisor.record_compile_outcome(
+                    &script_id,
+                    source_hash,
+                    &result,
+                    is_known_script,
+                ) {
+                    return;
+                }
+                let is_unsaved_check_while_running_saved =
+                    self.supervisor.has_running_worker(&script_id)
+                        && saved_source_hash != Some(source_hash);
+                let should_update_phase = !is_unsaved_check_while_running_saved;
+                self.telemetry
+                    .record_compile_result(&script_id, result, should_update_phase);
+            }
+        }
+    }
+
+    fn handle_worker_telemetry_event(&mut self, telemetry_event: WorkerTelemetryEvent) {
+        match telemetry_event {
+            WorkerTelemetryEvent::ActiveBlockChanged {
+                script_id,
+                block_id,
+            } => self.telemetry.record_active_block(&script_id, block_id),
+            WorkerTelemetryEvent::DelaySampled {
+                script_id,
+                delay_ms,
+            } => self.telemetry.record_delay_sample(&script_id, delay_ms),
+            WorkerTelemetryEvent::ActionExecuted { script_id } => {
+                self.telemetry.record_action_executed(&script_id);
+            }
+            WorkerTelemetryEvent::LogMessage { script_id, message } => {
+                self.telemetry
+                    .record_log(TelemetryLevel::Info, Some(script_id), message);
             }
         }
     }
@@ -501,31 +441,26 @@ impl CoordinatorLoop {
             .set_paused_for_self_window(is_self_window_active);
 
         let scripts_snapshot = self.scripts.clone();
-        let mut selected_game_intercept: Option<(String, TriggerInterceptSpec)> = None;
-        let mut global_intercept: Option<(String, TriggerInterceptSpec)> = None;
+        let mut intercept_candidates = Vec::new();
 
         for script in &scripts_snapshot {
             let Some(intercept_spec) = self.reconcile_single_script(script, is_self_window_active)
             else {
                 continue;
             };
-            if script.target_scope.is_global() {
-                if global_intercept.is_none() {
-                    global_intercept = Some((script.id.clone(), intercept_spec));
-                }
-            } else if selected_game_intercept.is_none() {
-                selected_game_intercept = Some((script.id.clone(), intercept_spec));
-            }
+            intercept_candidates.push(InterceptCandidate {
+                script_id: script.id.clone(),
+                script_name: script.name.clone(),
+                is_global: script.target_scope.is_global(),
+                spec: intercept_spec,
+            });
         }
 
-        let chosen = if is_self_window_active {
-            None
-        } else {
-            selected_game_intercept.or(global_intercept)
-        };
-        let desired_spec = chosen.as_ref().map(|(_, spec)| *spec);
-        let owner_id = chosen.map(|(script_id, _)| script_id);
-        self.apply_trigger_intercept(desired_spec, owner_id.as_deref());
+        self.intercept_coordinator.apply_candidates(
+            &intercept_candidates,
+            is_self_window_active,
+            &mut self.telemetry,
+        );
     }
 
     fn reconcile_single_script(
@@ -536,13 +471,30 @@ impl CoordinatorLoop {
         let script_id = &script.id;
         if !script.is_enabled {
             self.supervisor.stop_worker_for_script(script_id);
-            let phase = if self.supervisor.is_compiling(script_id) {
-                ScriptExecutionPhase::Compiling
+            if self.supervisor.is_compiling(script_id) {
+                self.telemetry.set_status_fields(
+                    script_id,
+                    ScriptExecutionPhase::Compiling,
+                    false,
+                    false,
+                    None,
+                );
+            } else if script.mode == ScriptMode::AdvancedRust
+                && self
+                    .supervisor
+                    .is_failed_compile_hash(script_id, compute_text_hash(&script.rust_source))
+                && self.telemetry.is_script_in_error(script_id)
+            {
+                // Keep manual compile error diagnostics visible on disabled Rust scripts.
             } else {
-                ScriptExecutionPhase::Disabled
-            };
-            self.telemetry
-                .set_status_fields(script_id, phase, false, false, None);
+                self.telemetry.set_status_fields(
+                    script_id,
+                    ScriptExecutionPhase::Disabled,
+                    false,
+                    false,
+                    None,
+                );
+            }
             return None;
         }
         if self.telemetry.is_emergency_stopped() {
@@ -565,7 +517,7 @@ impl CoordinatorLoop {
             return None;
         }
 
-        let is_focus_matched = if is_self_window_active && !script.target_scope.is_global() {
+        let is_focus_matched = if is_self_window_active {
             false
         } else {
             script.target_scope.matches_focused_window(
@@ -605,6 +557,15 @@ impl CoordinatorLoop {
 
         let revision_hash = compute_script_revision_hash(script, self.custom_blocks_hash);
         if self.self_stopped_revision_by_id.get(script_id) == Some(&revision_hash) {
+            if !self.telemetry.is_script_in_error(script_id) {
+                self.telemetry.set_status_fields(
+                    script_id,
+                    ScriptExecutionPhase::Disabled,
+                    false,
+                    false,
+                    None,
+                );
+            }
             return None;
         }
         if !self.ensure_script_worker_running(script, revision_hash) {
@@ -695,52 +656,11 @@ impl CoordinatorLoop {
 
     fn stop_all_workers_and_release_inputs(&mut self) {
         self.supervisor.signal_abort_all();
-        self.apply_trigger_intercept(None, None);
+        self.intercept_coordinator
+            .apply_trigger_intercept(None, None, &mut self.telemetry);
         let _ = self.input_sink.release_all_pressed();
         self.supervisor.join_all_running();
         let _ = self.input_sink.release_all_pressed();
-    }
-
-    fn apply_trigger_intercept(
-        &mut self,
-        desired_intercept: Option<TriggerInterceptSpec>,
-        owner_script_id: Option<&str>,
-    ) {
-        self.reconcile_trigger_intercept(desired_intercept, owner_script_id);
-        let is_grab_active = self.trigger_intercept.is_intercept_active();
-        self.telemetry
-            .update_intercept_flags(is_grab_active, owner_script_id);
-    }
-
-    fn reconcile_trigger_intercept(
-        &mut self,
-        desired_intercept: Option<TriggerInterceptSpec>,
-        owner_script_id: Option<&str>,
-    ) {
-        if desired_intercept.is_some() && desired_intercept == self.failed_intercept_attempt {
-            return;
-        }
-        if desired_intercept != self.failed_intercept_attempt {
-            self.failed_intercept_attempt = None;
-        }
-        if self.current_intercept == desired_intercept {
-            return;
-        }
-        match self.trigger_intercept.set_intercept(desired_intercept) {
-            Ok(()) => {
-                self.current_intercept = desired_intercept;
-                self.failed_intercept_attempt = None;
-            }
-            Err(intercept_error) => {
-                self.current_intercept = None;
-                self.failed_intercept_attempt = desired_intercept;
-                self.telemetry.record_log(
-                    TelemetryLevel::Warning,
-                    owner_script_id.map(ToString::to_string),
-                    format!("Trigger intercept update failed: {intercept_error}"),
-                );
-            }
-        }
-        self.telemetry.mark_dirty();
+        self.supervisor.clear_input_ownership();
     }
 }

@@ -629,15 +629,20 @@ impl GaussianRangeMs {
         } else {
             safe_min_ms
         };
+        let safe_mean_ms = if self.mean_ms.is_finite() {
+            self.mean_ms.clamp(safe_min_ms, safe_max_ms)
+        } else {
+            safe_min_ms
+        };
         if !self.std_dev_ms.is_finite() || self.std_dev_ms <= 0.0 {
-            return self.mean_ms.clamp(safe_min_ms, safe_max_ms);
+            return safe_mean_ms;
         }
-        let Ok(normal_distribution) = Normal::new(self.mean_ms, self.std_dev_ms) else {
-            return self.mean_ms.clamp(safe_min_ms, safe_max_ms);
+        let Ok(normal_distribution) = Normal::new(safe_mean_ms, self.std_dev_ms) else {
+            return safe_mean_ms;
         };
         let raw_sample_ms = normal_distribution.sample(random_generator);
         if !raw_sample_ms.is_finite() {
-            return self.mean_ms.clamp(safe_min_ms, safe_max_ms);
+            return safe_mean_ms;
         }
         raw_sample_ms.clamp(safe_min_ms, safe_max_ms)
     }
@@ -654,6 +659,45 @@ mod tests {
         assert!(GaussianRangeMs::new(10.0, 20.0, 25.0, 2.5).is_err());
         assert!(GaussianRangeMs::new(10.0, 20.0, 15.0, -0.5).is_err());
         assert!(GaussianRangeMs::new(f64::NAN, 20.0, 15.0, 2.5).is_err());
+    }
+
+    #[test]
+    fn gaussian_sampling_never_returns_nan_when_mean_or_bounds_are_non_finite() {
+        let nan_mean_positive_std = GaussianRangeMs {
+            min_ms: 10.0,
+            max_ms: 20.0,
+            mean_ms: f64::NAN,
+            std_dev_ms: 2.5,
+        };
+        for _sample_index in 0..64 {
+            let sample_ms = nan_mean_positive_std.sample_clamped_ms();
+            assert!(sample_ms.is_finite());
+            assert!((10.0..=20.0).contains(&sample_ms));
+        }
+
+        let nan_mean_zero_std = GaussianRangeMs {
+            min_ms: 12.0,
+            max_ms: 24.0,
+            mean_ms: f64::NAN,
+            std_dev_ms: 0.0,
+        };
+        assert_eq!(nan_mean_zero_std.sample_clamped_ms(), 12.0);
+
+        let infinite_mean = GaussianRangeMs {
+            min_ms: 15.0,
+            max_ms: 30.0,
+            mean_ms: f64::INFINITY,
+            std_dev_ms: f64::NAN,
+        };
+        assert_eq!(infinite_mean.sample_clamped_ms(), 15.0);
+
+        let all_nan = GaussianRangeMs {
+            min_ms: f64::NAN,
+            max_ms: f64::NAN,
+            mean_ms: f64::NAN,
+            std_dev_ms: f64::NAN,
+        };
+        assert_eq!(all_nan.sample_clamped_ms(), 0.0);
     }
 
     #[test]

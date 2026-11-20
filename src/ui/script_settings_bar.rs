@@ -1,50 +1,62 @@
+mod context_controls;
 mod status_strips;
 
 use egui::{
-    Align, Button, Checkbox, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Popup,
-    PopupCloseBehavior, RichText, Sense, Stroke, TextEdit, Ui, vec2,
+    Align, Button, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, RichText, Sense,
+    Stroke, TextEdit, Ui, vec2,
 };
 
+use crate::models::validation::MAX_SCRIPT_NAME_CHARS;
 use crate::models::{
-    CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptMode, TargetScope,
-    ValidationReport, inspect_script_validation_with_custom_blocks,
+    CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptMode, ValidationReport,
+    inspect_script_validation_with_custom_blocks,
 };
 use crate::ui::theme::{
     ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE,
-    CORNER_RADIUS_MD_PX, CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX,
-    FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_SOLID,
-    STATUS_DANGER_TINT, STATUS_RUNNING, STATUS_RUNNING_INK, STATUS_RUNNING_TINT, SURFACE_CODE,
-    SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, build_styled_button,
-    font_family_semibold, rich_bold, rich_mono, rich_mono_bold, rich_semibold,
-    truncate_display_text,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX,
+    INK_ON_ACCENT, STATUS_DANGER_SOLID, STATUS_RUNNING, STATUS_RUNNING_INK, STATUS_RUNNING_TINT,
+    SURFACE_CODE, SURFACE_ELEVATED, SURFACE_HOVER, TEXT_MUTED, TEXT_PRIMARY, build_styled_button,
+    font_family_semibold, rich_bold, rich_semibold,
 };
 
+use context_controls::render_row_two_context_strip;
 use status_strips::{
-    has_kill_switch_collision, render_editor_live_status_pill, render_emergency_stop_banner,
-    render_inline_setup_strip,
+    render_editor_live_status_pill, render_emergency_stop_banner, render_inline_setup_strip,
+    render_unsaved_live_draft_strip,
 };
 
 const SCRIPT_NAME_INPUT_WIDTH_PX: f32 = 196.0;
 const SCRIPT_NAME_MIN_WIDTH_PX: f32 = 96.0;
 const COMPACT_ROW_WIDTH_THRESHOLD_PX: f32 = 760.0;
 const COMPACT_STOPPED_ROW_WIDTH_THRESHOLD_PX: f32 = 850.0;
+const ROW_ONE_STACK_THRESHOLD_PX: f32 = 670.0;
+const ROW_ONE_STACK_STOPPED_THRESHOLD_PX: f32 = 750.0;
+const ROW_ONE_STACK_DIRTY_THRESHOLD_PX: f32 = 790.0;
 const ROW_ONE_RESERVED_WIDE_PX: f32 = 576.0;
 const ROW_ONE_RESERVED_WIDE_STOPPED_PX: f32 = 650.0;
 const ROW_ONE_RESERVED_COMPACT_PX: f32 = 486.0;
 const ROW_ONE_RESERVED_COMPACT_STOPPED_PX: f32 = 560.0;
+const STACKED_MODE_PILL_RESERVE_PX: f32 = 150.0;
 const SCRIPT_NAME_FONT_SIZE_PX: f32 = 15.5;
 pub(crate) const HEADER_CONTROL_HEIGHT_PX: f32 = 28.0;
-const CONTEXT_CHIP_HEIGHT_PX: f32 = 25.0;
 pub(crate) const INLINE_STRIP_BUTTON_HEIGHT_PX: f32 = 22.0;
 const SEGMENT_INNER_RADIUS_PX: u8 = CORNER_RADIUS_PILL_PX.saturating_sub(3);
-const MAX_TARGET_LABEL_CHARS: usize = 22;
-const OPTIONS_POPOVER_WIDTH_PX: f32 = 284.0;
 
 /// Identifies which hotkey binding control is actively awaiting a keyboard press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyCaptureTarget {
     KillSwitch,
     ArmToggle,
+}
+
+/// Read-only context projection passed into `render_script_settings_bar`.
+pub struct ScriptSettingsBarState<'frame> {
+    pub custom_blocks: &'frame [CustomBlockDefinition],
+    pub last_synced_script: Option<&'frame ScriptDocument>,
+    pub is_dirty: bool,
+    pub is_export_confirm_pending: bool,
+    pub active_key_capture: Option<KeyCaptureTarget>,
+    pub snapshot: &'frame CoordinatorSnapshot,
 }
 
 /// Actions emitted by the top script configuration and safety gate bar.
@@ -56,6 +68,7 @@ pub enum SettingsBarAction {
     CancelKeyCapture,
     ClearArmToggleKey,
     SaveActiveScript,
+    RevertActiveScript,
     ToggleActiveScriptEnabled(bool),
     OpenActiveDashboard,
     EmergencyStopAll,
@@ -64,28 +77,118 @@ pub enum SettingsBarAction {
     ExportToRust,
 }
 
-/// Renders the calm 2-row script header, context strip, and inline setup/safety strip.
+/// Renders the calm 2-row script header, context strip, and inline setup/safety strips.
 pub fn render_script_settings_bar(
     ui: &mut Ui,
     active_script: Option<&mut ScriptDocument>,
-    custom_blocks: &[CustomBlockDefinition],
-    is_dirty: bool,
-    active_key_capture: Option<KeyCaptureTarget>,
-    snapshot: &CoordinatorSnapshot,
+    bar_state: &ScriptSettingsBarState<'_>,
     emitted_actions: &mut Vec<SettingsBarAction>,
 ) {
     let Some(script) = active_script else {
-        render_empty_settings_bar(ui, snapshot, emitted_actions);
+        render_empty_settings_bar(ui, bar_state.snapshot, emitted_actions);
         return;
     };
 
-    let validation_report = inspect_script_validation_with_custom_blocks(script, custom_blocks);
+    let validation_report =
+        inspect_script_validation_with_custom_blocks(script, bar_state.custom_blocks);
     let is_valid = validation_report.is_valid();
+    let snapshot = bar_state.snapshot;
+    let has_unsaved_live_draft = script.is_enabled && bar_state.is_dirty;
 
     let row_width_px = ui.available_width();
     let is_compact_row = row_width_px < COMPACT_ROW_WIDTH_THRESHOLD_PX
         || (snapshot.is_emergency_stopped && row_width_px < COMPACT_STOPPED_ROW_WIDTH_THRESHOLD_PX);
-    let reserved_width_px = match (is_compact_row, snapshot.is_emergency_stopped) {
+
+    render_row_one_header(
+        ui,
+        script,
+        bar_state,
+        &validation_report,
+        row_width_px,
+        emitted_actions,
+    );
+
+    ui.add_space(6.0);
+    paint_subtle_horizontal_divider(ui);
+    ui.add_space(6.0);
+
+    render_row_two_context_strip(
+        ui,
+        script,
+        bar_state,
+        &validation_report,
+        row_width_px,
+        is_compact_row,
+        emitted_actions,
+    );
+
+    if snapshot.is_emergency_stopped {
+        ui.add_space(6.0);
+        render_emergency_stop_banner(ui, snapshot.emergency_stop_count, emitted_actions);
+    }
+
+    if has_unsaved_live_draft {
+        ui.add_space(6.0);
+        render_unsaved_live_draft_strip(
+            ui,
+            &validation_report,
+            bar_state.last_synced_script.is_some(),
+            emitted_actions,
+        );
+    }
+
+    if !is_valid {
+        ui.add_space(6.0);
+        render_inline_setup_strip(ui, &validation_report, emitted_actions);
+    }
+}
+
+fn render_row_one_header(
+    ui: &mut Ui,
+    script: &mut ScriptDocument,
+    bar_state: &ScriptSettingsBarState<'_>,
+    validation_report: &ValidationReport,
+    row_width_px: f32,
+    emitted_actions: &mut Vec<SettingsBarAction>,
+) {
+    let is_valid = validation_report.is_valid();
+    let is_stopped = bar_state.snapshot.is_emergency_stopped;
+    let has_unsaved_live_draft = script.is_enabled && bar_state.is_dirty;
+    let is_compact_row = row_width_px < COMPACT_ROW_WIDTH_THRESHOLD_PX
+        || (is_stopped && row_width_px < COMPACT_STOPPED_ROW_WIDTH_THRESHOLD_PX);
+    let stack_threshold_px = if is_stopped {
+        ROW_ONE_STACK_STOPPED_THRESHOLD_PX
+    } else if has_unsaved_live_draft {
+        ROW_ONE_STACK_DIRTY_THRESHOLD_PX
+    } else {
+        ROW_ONE_STACK_THRESHOLD_PX
+    };
+    let should_stack_row_one = row_width_px < stack_threshold_px;
+
+    if should_stack_row_one {
+        let stacked_name_width_px = (row_width_px - STACKED_MODE_PILL_RESERVE_PX)
+            .clamp(SCRIPT_NAME_MIN_WIDTH_PX, SCRIPT_NAME_INPUT_WIDTH_PX);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+            render_inline_script_name_field(ui, script, stacked_name_width_px, emitted_actions);
+            render_mode_segmented_pill(ui, &mut script.mode, true, emitted_actions);
+        });
+        ui.add_space(5.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+            render_action_buttons_ltr(
+                ui,
+                script,
+                bar_state,
+                is_valid,
+                validation_report,
+                emitted_actions,
+            );
+        });
+        return;
+    }
+
+    let reserved_width_px = match (is_compact_row, is_stopped) {
         (true, true) => ROW_ONE_RESERVED_COMPACT_STOPPED_PX,
         (true, false) => ROW_ONE_RESERVED_COMPACT_PX,
         (false, true) => ROW_ONE_RESERVED_WIDE_STOPPED_PX,
@@ -100,47 +203,16 @@ pub fn render_script_settings_bar(
         render_mode_segmented_pill(ui, &mut script.mode, is_compact_row, emitted_actions);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            render_right_action_buttons(
+            render_action_buttons_rtl(
                 ui,
                 script,
-                is_dirty,
+                bar_state,
                 is_valid,
-                &validation_report,
-                snapshot,
+                validation_report,
                 emitted_actions,
             );
         });
     });
-
-    ui.add_space(6.0);
-    paint_subtle_horizontal_divider(ui);
-    ui.add_space(6.0);
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        render_target_chip(ui, &script.target_scope, emitted_actions);
-        render_kill_switch_badge(
-            ui,
-            script,
-            &validation_report,
-            active_key_capture,
-            emitted_actions,
-        );
-        render_arm_toggle_badge(ui, script, active_key_capture, emitted_actions);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            render_options_popover_button(ui, script, emitted_actions);
-        });
-    });
-
-    if snapshot.is_emergency_stopped {
-        ui.add_space(6.0);
-        render_emergency_stop_banner(ui, snapshot.emergency_stop_count, emitted_actions);
-    }
-
-    if !is_valid {
-        ui.add_space(6.0);
-        render_inline_setup_strip(ui, &validation_report, emitted_actions);
-    }
 }
 
 fn render_empty_settings_bar(
@@ -150,7 +222,7 @@ fn render_empty_settings_bar(
 ) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Select a script on the left or create a new one to start.")
+            RichText::new("No active script selected.")
                 .size(FONT_SIZE_BODY_PX)
                 .color(TEXT_MUTED),
         );
@@ -192,6 +264,7 @@ fn render_inline_script_name_field(
                 TextEdit::singleline(&mut script.name)
                     .id(name_edit_id)
                     .frame(Frame::NONE)
+                    .char_limit(MAX_SCRIPT_NAME_CHARS)
                     .font(FontId::new(
                         SCRIPT_NAME_FONT_SIZE_PX,
                         font_family_semibold(),
@@ -283,286 +356,84 @@ fn render_mode_segmented_pill(
         });
 }
 
-fn render_target_chip(
-    ui: &mut Ui,
-    target_scope: &TargetScope,
-    emitted_actions: &mut Vec<SettingsBarAction>,
-) {
-    let (chip_text, fill, ink, border, hover_detail) = match target_scope {
-        TargetScope::Global => (
-            "Scope: Global".to_string(),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_SUBTLE,
-            "Active in any focused window. Click to attach a game window or process.".to_string(),
-        ),
-        TargetScope::SelectedGame(rule) if rule.has_match_criteria() => (
-            format!(
-                "Game: {}",
-                truncate_display_text(&rule.display_name, MAX_TARGET_LABEL_CHARS)
-            ),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_STRONG,
-            format!(
-                "Scoped to '{}'. Click to change target window or process.",
-                rule.display_name
-            ),
-        ),
-        TargetScope::SelectedGame(_) => (
-            "Game: Attach Target…".to_string(),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
-            "Selected Game scope needs a target window or process. Click to open Target Picker."
-                .to_string(),
-        ),
-    };
-
-    let target_button = build_styled_button(
-        rich_semibold(chip_text, FONT_SIZE_SMALL_PX, ink),
-        fill,
-        border,
-        CORNER_RADIUS_PILL_PX,
-        vec2(0.0, CONTEXT_CHIP_HEIGHT_PX),
-    );
-    if ui.add(target_button).on_hover_text(hover_detail).clicked() {
-        emitted_actions.push(SettingsBarAction::OpenTargetPicker);
-    }
-}
-
-fn render_kill_switch_badge(
+fn render_action_buttons_rtl(
     ui: &mut Ui,
     script: &ScriptDocument,
-    validation_report: &ValidationReport,
-    active_key_capture: Option<KeyCaptureTarget>,
-    emitted_actions: &mut Vec<SettingsBarAction>,
-) {
-    let is_capturing = active_key_capture == Some(KeyCaptureTarget::KillSwitch);
-    let has_conflict = has_kill_switch_collision(validation_report);
-    let (label_text, fill, ink, border) = match (is_capturing, script.kill_switch_key, has_conflict)
-    {
-        (true, _, _) => (
-            "Kill: Press key (Esc)".to_string(),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
-        ),
-        (false, Some(key), true) => (
-            format!("Kill: {} (Conflict)", key.display_label()),
-            STATUS_DANGER_TINT,
-            STATUS_DANGER_INK,
-            STATUS_DANGER,
-        ),
-        (false, Some(key), false) => (
-            format!("Kill: {}", key.display_label()),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_STRONG,
-        ),
-        (false, None, _) => (
-            "Kill: Unset".to_string(),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
-        ),
-    };
-
-    let button = build_styled_button(
-        rich_mono_bold(label_text, FONT_SIZE_SMALL_PX, ink),
-        fill,
-        border,
-        CORNER_RADIUS_PILL_PX,
-        vec2(0.0, CONTEXT_CHIP_HEIGHT_PX),
-    );
-    let tooltip = "Mandatory Hard Kill-Switch key. Pressing it immediately halts all scripts and releases every held input.";
-    if ui.add(button).on_hover_text(tooltip).clicked() {
-        emitted_actions.push(if is_capturing {
-            SettingsBarAction::CancelKeyCapture
-        } else {
-            SettingsBarAction::BeginKeyCapture(KeyCaptureTarget::KillSwitch)
-        });
-    }
-}
-
-fn render_arm_toggle_badge(
-    ui: &mut Ui,
-    script: &ScriptDocument,
-    active_key_capture: Option<KeyCaptureTarget>,
-    emitted_actions: &mut Vec<SettingsBarAction>,
-) {
-    let is_capturing = active_key_capture == Some(KeyCaptureTarget::ArmToggle);
-    let (label_text, fill, ink, border) = match (is_capturing, script.arm_toggle_key) {
-        (true, _) => (
-            "Arm: Press key (Esc)".to_string(),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
-        ),
-        (false, Some(key)) => (
-            format!("Arm: {}", key.display_label()),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_SUBTLE,
-        ),
-        (false, None) => (
-            "Arm: None".to_string(),
-            Color32::TRANSPARENT,
-            TEXT_MUTED,
-            BORDER_SUBTLE,
-        ),
-    };
-
-    let arm_button = build_styled_button(
-        rich_mono(label_text, FONT_SIZE_SMALL_PX, ink),
-        fill,
-        border,
-        CORNER_RADIUS_PILL_PX,
-        vec2(0.0, CONTEXT_CHIP_HEIGHT_PX),
-    );
-    if ui
-        .add(arm_button)
-        .on_hover_text("Optional hotkey to toggle whether this script is armed while enabled")
-        .clicked()
-    {
-        emitted_actions.push(if is_capturing {
-            SettingsBarAction::CancelKeyCapture
-        } else {
-            SettingsBarAction::BeginKeyCapture(KeyCaptureTarget::ArmToggle)
-        });
-    }
-
-    if script.arm_toggle_key.is_some()
-        && ui
-            .add(build_styled_button(
-                rich_semibold("×", FONT_SIZE_SMALL_PX, TEXT_MUTED),
-                Color32::TRANSPARENT,
-                BORDER_SUBTLE,
-                CORNER_RADIUS_PILL_PX,
-                vec2(22.0, CONTEXT_CHIP_HEIGHT_PX),
-            ))
-            .on_hover_text("Clear optional Arm Toggle key")
-            .clicked()
-    {
-        emitted_actions.push(SettingsBarAction::ClearArmToggleKey);
-    }
-}
-
-fn render_options_popover_button(
-    ui: &mut Ui,
-    script: &mut ScriptDocument,
-    emitted_actions: &mut Vec<SettingsBarAction>,
-) {
-    let border_color = if script.intercept_trigger_input {
-        BORDER_STRONG
-    } else {
-        BORDER_SUBTLE
-    };
-    let button_response = ui
-        .add(build_styled_button(
-            rich_semibold("Options ▾", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-            SURFACE_ELEVATED,
-            border_color,
-            CORNER_RADIUS_SM_PX,
-            vec2(0.0, CONTEXT_CHIP_HEIGHT_PX),
-        ))
-        .on_hover_text("Trigger interception, scope switching, and Rust export options");
-
-    let popover_frame = Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_STRONG))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-        .shadow(ui.style().visuals.popup_shadow)
-        .inner_margin(Margin::same(12));
-
-    Popup::from_toggle_button_response(&button_response)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .gap(6.0)
-        .width(OPTIONS_POPOVER_WIDTH_PX)
-        .frame(popover_frame)
-        .show(|ui| render_options_popover_body(ui, script, emitted_actions));
-}
-
-fn render_options_popover_body(
-    ui: &mut Ui,
-    script: &mut ScriptDocument,
-    emitted_actions: &mut Vec<SettingsBarAction>,
-) {
-    let intercept_response = ui.add(Checkbox::new(
-        &mut script.intercept_trigger_input,
-        rich_semibold("Intercept Trigger", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
-    ));
-    if intercept_response.changed() {
-        emitted_actions.push(SettingsBarAction::MarkActiveScriptDirty);
-    }
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(
-            "Grabs the physical mouse via EVIOCGRAB while armed and focused so same-button loops work on Wayland/Proton. Auto-releases on focus loss or Kill-Switch.",
-        )
-        .size(FONT_SIZE_SMALL_PX)
-        .color(TEXT_MUTED),
-    );
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(8.0);
-
-    let full_width_px = ui.available_width();
-    let (scope_label, scope_action) = match script.target_scope {
-        TargetScope::SelectedGame(_) => {
-            ("Switch to Global Scope", SettingsBarAction::SetScopeGlobal)
-        }
-        TargetScope::Global => ("Target Selected Game…", SettingsBarAction::OpenTargetPicker),
-    };
-    if ui
-        .add(build_styled_button(
-            rich_semibold(scope_label, FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-            SURFACE_ELEVATED,
-            BORDER_SUBTLE,
-            CORNER_RADIUS_SM_PX,
-            vec2(full_width_px, HEADER_CONTROL_HEIGHT_PX),
-        ))
-        .clicked()
-    {
-        emitted_actions.push(scope_action);
-        ui.close();
-    }
-
-    if script.mode == ScriptMode::VisualBlocks {
-        ui.add_space(6.0);
-        if ui
-            .add(build_styled_button(
-                rich_semibold(
-                    "Export Visual Blocks to Rust",
-                    FONT_SIZE_SMALL_PX,
-                    TEXT_PRIMARY,
-                ),
-                SURFACE_ELEVATED,
-                BORDER_STRONG,
-                CORNER_RADIUS_SM_PX,
-                vec2(full_width_px, HEADER_CONTROL_HEIGHT_PX),
-            ))
-            .on_hover_text("Generate equivalent clickforge_sdk Rust code and open Advanced Rust")
-            .clicked()
-        {
-            emitted_actions.push(SettingsBarAction::ExportToRust);
-            ui.close();
-        }
-    }
-}
-
-fn render_right_action_buttons(
-    ui: &mut Ui,
-    script: &ScriptDocument,
-    is_dirty: bool,
+    bar_state: &ScriptSettingsBarState<'_>,
     is_valid: bool,
     validation_report: &ValidationReport,
-    snapshot: &CoordinatorSnapshot,
     emitted_actions: &mut Vec<SettingsBarAction>,
 ) {
-    render_stop_all_button(ui, snapshot.is_emergency_stopped, emitted_actions);
-    render_editor_live_status_pill(ui, script, validation_report, snapshot, emitted_actions);
+    render_stop_all_button(ui, bar_state.snapshot.is_emergency_stopped, emitted_actions);
+    render_editor_live_status_pill(
+        ui,
+        script,
+        bar_state.last_synced_script,
+        bar_state.is_dirty,
+        validation_report,
+        bar_state.snapshot,
+        emitted_actions,
+    );
+    render_enable_button(
+        ui,
+        script,
+        is_valid,
+        bar_state.is_dirty,
+        validation_report,
+        emitted_actions,
+    );
+    render_save_button(
+        ui,
+        is_valid,
+        bar_state.is_dirty,
+        validation_report,
+        emitted_actions,
+    );
+}
 
+fn render_action_buttons_ltr(
+    ui: &mut Ui,
+    script: &ScriptDocument,
+    bar_state: &ScriptSettingsBarState<'_>,
+    is_valid: bool,
+    validation_report: &ValidationReport,
+    emitted_actions: &mut Vec<SettingsBarAction>,
+) {
+    render_save_button(
+        ui,
+        is_valid,
+        bar_state.is_dirty,
+        validation_report,
+        emitted_actions,
+    );
+    render_enable_button(
+        ui,
+        script,
+        is_valid,
+        bar_state.is_dirty,
+        validation_report,
+        emitted_actions,
+    );
+    render_editor_live_status_pill(
+        ui,
+        script,
+        bar_state.last_synced_script,
+        bar_state.is_dirty,
+        validation_report,
+        bar_state.snapshot,
+        emitted_actions,
+    );
+    render_stop_all_button(ui, bar_state.snapshot.is_emergency_stopped, emitted_actions);
+}
+
+fn render_enable_button(
+    ui: &mut Ui,
+    script: &ScriptDocument,
+    is_valid: bool,
+    is_dirty: bool,
+    validation_report: &ValidationReport,
+    emitted_actions: &mut Vec<SettingsBarAction>,
+) {
     let first_issue = validation_report
         .issues
         .first()
@@ -598,8 +469,26 @@ fn render_right_action_buttons(
     if !can_toggle_enable {
         enable_response.on_disabled_hover_text(format!("Cannot enable: {first_issue}"));
     } else if !is_valid && script.is_enabled {
-        enable_response.on_hover_text(format!("Disable script (validation issue: {first_issue})"));
+        enable_response.on_hover_text(format!(
+            "Disable script without saving invalid draft ({first_issue})"
+        ));
+    } else if is_dirty && script.is_enabled {
+        enable_response.on_hover_text("Disable script (keeps unsaved edits as a draft)");
     }
+}
+
+fn render_save_button(
+    ui: &mut Ui,
+    is_valid: bool,
+    is_dirty: bool,
+    validation_report: &ValidationReport,
+    emitted_actions: &mut Vec<SettingsBarAction>,
+) {
+    let first_issue = validation_report
+        .issues
+        .first()
+        .map(|issue| issue.message.as_str())
+        .unwrap_or("Resolve setup issues first.");
 
     let (save_fill, save_ink, save_border) = if is_dirty && is_valid {
         (ACCENT_PRIMARY, INK_ON_ACCENT, ACCENT_PRIMARY)

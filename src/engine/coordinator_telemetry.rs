@@ -154,21 +154,28 @@ impl CoordinatorTelemetryStore {
         );
     }
 
+    pub(crate) fn is_script_in_error(&self, script_id: &str) -> bool {
+        self.statuses_by_id
+            .get(script_id)
+            .is_some_and(|status| status.phase == ScriptExecutionPhase::Error)
+    }
+
     pub(crate) fn record_active_block(&mut self, script_id: &str, block_id: Option<BlockId>) {
         let Some(status) = self.statuses_by_id.get_mut(script_id) else {
             return;
         };
-        status.active_block_id = block_id;
-        if matches!(
+        if !matches!(
             status.phase,
             ScriptExecutionPhase::Armed | ScriptExecutionPhase::Running
         ) {
-            status.phase = if block_id.is_some() {
-                ScriptExecutionPhase::Running
-            } else {
-                ScriptExecutionPhase::Armed
-            };
+            return;
         }
+        status.active_block_id = block_id;
+        status.phase = if block_id.is_some() {
+            ScriptExecutionPhase::Running
+        } else {
+            ScriptExecutionPhase::Armed
+        };
         status.updated_at_unix_ms = ScriptDocument::current_unix_timestamp_ms();
         self.is_snapshot_dirty = true;
     }
@@ -193,7 +200,12 @@ impl CoordinatorTelemetryStore {
         }
     }
 
-    pub(crate) fn record_compile_result(&mut self, script_id: &str, result: CompileResultSnapshot) {
+    pub(crate) fn record_compile_result(
+        &mut self,
+        script_id: &str,
+        result: CompileResultSnapshot,
+        should_update_script_phase: bool,
+    ) {
         if result.is_success {
             self.record_log(
                 TelemetryLevel::Info,
@@ -206,7 +218,9 @@ impl CoordinatorTelemetryStore {
                 .first()
                 .map(|diagnostic| diagnostic.message.clone())
                 .unwrap_or_else(|| "Rust script compilation failed.".to_string());
-            self.set_script_error(script_id, error_summary.clone());
+            if should_update_script_phase {
+                self.set_script_error(script_id, error_summary.clone());
+            }
             self.record_log(
                 TelemetryLevel::Error,
                 Some(script_id.to_string()),

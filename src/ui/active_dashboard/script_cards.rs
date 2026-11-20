@@ -4,7 +4,9 @@ use crate::models::{
     ScriptDocument, ScriptMode, ScriptRuntimeStatus, TargetScope, ValidationReport,
     inspect_script_validation_with_custom_blocks,
 };
-use crate::ui::active_dashboard::status_classifier::classify_script_live_status;
+use crate::ui::active_dashboard::status_classifier::{
+    classify_script_live_status, resolve_effective_live_script,
+};
 use crate::ui::active_dashboard::{
     ActiveDashboardAction, ActiveDashboardViewModel, HERO_BUTTON_HEIGHT_PX, paint_left_state_bar,
 };
@@ -22,6 +24,7 @@ const CARD_BADGE_FONT_SIZE_PX: f32 = 11.5;
 const CARD_CONTROL_HEIGHT_PX: f32 = 28.0;
 const TOGGLE_BUTTON_MIN_WIDTH_PX: f32 = 58.0;
 const COMPACT_CARD_WIDTH_THRESHOLD_PX: f32 = 720.0;
+const EXTRA_BADGE_CARD_WRAP_THRESHOLD_PX: f32 = 860.0;
 const MAX_CARD_TITLE_CHARS_WIDE: usize = 28;
 const MAX_CARD_TITLE_CHARS_COMPACT: usize = 16;
 const MAX_TARGET_PILL_CHARS: usize = 24;
@@ -129,16 +132,38 @@ fn render_zero_scripts_card(ui: &mut Ui, emitted_actions: &mut Vec<ActiveDashboa
                     .color(TEXT_MUTED),
                 );
                 ui.add_space(12.0);
-                let create_button = build_styled_button(
-                    rich_semibold("+ New Script", FONT_SIZE_BODY_PX, INK_ON_ACCENT),
-                    ACCENT_PRIMARY,
-                    ACCENT_PRIMARY,
-                    CORNER_RADIUS_SM_PX,
-                    vec2(132.0, HERO_BUTTON_HEIGHT_PX),
-                );
-                if ui.add(create_button).clicked() {
-                    emitted_actions.push(ActiveDashboardAction::OpenNewScriptModal);
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let button_row_width_px = 132.0 + 8.0 + 164.0;
+                    let side_pad_px = ((ui.available_width() - button_row_width_px) * 0.5).max(0.0);
+                    ui.add_space(side_pad_px);
+                    let create_button = build_styled_button(
+                        rich_semibold("+ New Script", FONT_SIZE_BODY_PX, INK_ON_ACCENT),
+                        ACCENT_PRIMARY,
+                        ACCENT_PRIMARY,
+                        CORNER_RADIUS_SM_PX,
+                        vec2(132.0, HERO_BUTTON_HEIGHT_PX),
+                    );
+                    if ui.add(create_button).clicked() {
+                        emitted_actions.push(ActiveDashboardAction::OpenNewScriptModal);
+                    }
+                    let blueprints_button = build_styled_button(
+                        rich_semibold("Browse Blueprints...", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
+                        SURFACE_ELEVATED,
+                        BORDER_STRONG,
+                        CORNER_RADIUS_SM_PX,
+                        vec2(164.0, HERO_BUTTON_HEIGHT_PX),
+                    );
+                    if ui
+                        .add(blueprints_button)
+                        .on_hover_text(
+                            "Start from curated Visual Blueprints, Starter Tiles, or Rust Snippets",
+                        )
+                        .clicked()
+                    {
+                        emitted_actions.push(ActiveDashboardAction::OpenBlueprintsModal);
+                    }
+                });
             });
         });
 }
@@ -152,10 +177,19 @@ fn render_script_status_card(
     let validation_report =
         inspect_script_validation_with_custom_blocks(script, view_model.custom_blocks);
     let is_valid = validation_report.is_valid();
-    let status_info = classify_script_live_status(script, &validation_report, view_model.snapshot);
     let is_selected = view_model.selected_script_id == Some(script.id.as_str());
     let is_dirty = view_model.dirty_script_ids.contains(&script.id);
+    let live_synced_script = view_model.last_synced_scripts_by_id.get(&script.id);
+    let status_info = classify_script_live_status(
+        script,
+        live_synced_script,
+        is_dirty,
+        &validation_report,
+        view_model.snapshot,
+    );
+    let effective_live_script = resolve_effective_live_script(script, live_synced_script, is_dirty);
     let runtime_status = view_model.snapshot.status_for_script(&script.id);
+    let has_unsaved_live_draft = script.is_enabled && is_dirty;
 
     let (card_fill, card_border) = if is_selected {
         (SURFACE_ELEVATED, BORDER_STRONG)
@@ -200,8 +234,19 @@ fn render_script_status_card(
                 )
                 .wrap(),
             );
+            if has_unsaved_live_draft {
+                ui.add_space(6.0);
+                render_unsaved_live_draft_card_bar(
+                    ui,
+                    &script.id,
+                    is_valid,
+                    &validation_report,
+                    live_synced_script.is_some(),
+                    emitted_actions,
+                );
+            }
             ui.add_space(8.0);
-            render_card_metadata_pills(ui, script, runtime_status);
+            render_card_metadata_pills(ui, effective_live_script, runtime_status);
         });
 
     let bar_color = if is_selected && !status_info.is_prominent {
@@ -210,6 +255,96 @@ fn render_script_status_card(
         status_info.bar_color
     };
     paint_left_state_bar(ui, frame_response.response.rect, bar_color);
+}
+
+fn render_unsaved_live_draft_card_bar(
+    ui: &mut Ui,
+    script_id: &str,
+    is_draft_valid: bool,
+    validation_report: &ValidationReport,
+    can_revert: bool,
+    emitted_actions: &mut Vec<ActiveDashboardAction>,
+) {
+    let message = if is_draft_valid {
+        "Unsaved draft: live engine is running the last saved version."
+    } else {
+        "Unsaved draft (has errors): live engine is running the last saved version."
+    };
+    let first_issue = validation_report
+        .issues
+        .first()
+        .map(|issue| issue.message.as_str())
+        .unwrap_or("Fix draft validation errors before applying.");
+
+    Frame::NONE
+        .fill(ACCENT_PRIMARY_TINT)
+        .stroke(Stroke::new(1.0, ACCENT_PRIMARY))
+        .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(message)
+                            .size(FONT_SIZE_SMALL_PX)
+                            .color(TEXT_PRIMARY),
+                    )
+                    .wrap(),
+                );
+                let save_button = build_styled_button(
+                    rich_semibold(
+                        "Save & Apply",
+                        FONT_SIZE_SMALL_PX,
+                        if is_draft_valid {
+                            INK_ON_ACCENT
+                        } else {
+                            TEXT_MUTED
+                        },
+                    ),
+                    if is_draft_valid {
+                        ACCENT_PRIMARY
+                    } else {
+                        SURFACE_ELEVATED
+                    },
+                    if is_draft_valid {
+                        ACCENT_PRIMARY
+                    } else {
+                        BORDER_SUBTLE
+                    },
+                    CORNER_RADIUS_SM_PX,
+                    vec2(0.0, 22.0),
+                );
+                let save_response = ui.add_enabled(is_draft_valid, save_button);
+                if save_response.clicked() {
+                    emitted_actions.push(ActiveDashboardAction::SaveAndApplyScript(
+                        script_id.to_string(),
+                    ));
+                }
+                if !is_draft_valid {
+                    save_response.on_disabled_hover_text(format!("Cannot apply: {first_issue}"));
+                }
+
+                if can_revert {
+                    let revert_button = build_styled_button(
+                        rich_semibold("Revert", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+                        SURFACE_ELEVATED,
+                        BORDER_STRONG,
+                        CORNER_RADIUS_SM_PX,
+                        vec2(0.0, 22.0),
+                    );
+                    if ui
+                        .add(revert_button)
+                        .on_hover_text("Discard unsaved edits and restore the live saved version")
+                        .clicked()
+                    {
+                        emitted_actions
+                            .push(ActiveDashboardAction::RevertScript(script_id.to_string()));
+                    }
+                }
+            });
+        });
 }
 
 fn render_card_header_row(
@@ -221,77 +356,166 @@ fn render_card_header_row(
     status_info: &crate::ui::active_dashboard::status_classifier::ScriptLiveStatusInfo,
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
+    let available_width_px = ui.available_width();
+    let has_extra_header_badges = !is_valid || (script.is_enabled && is_dirty);
+    let should_wrap_header = available_width_px < COMPACT_CARD_WIDTH_THRESHOLD_PX
+        || (has_extra_header_badges && available_width_px < EXTRA_BADGE_CARD_WRAP_THRESHOLD_PX);
+
+    if should_wrap_header {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+            render_card_header_left_items(
+                ui,
+                script,
+                is_dirty,
+                validation_report,
+                status_info,
+                MAX_CARD_TITLE_CHARS_COMPACT,
+                emitted_actions,
+            );
+            render_card_header_action_buttons(ui, &script.id, emitted_actions);
+        });
+        return;
+    }
+
+    let max_title_chars = if has_extra_header_badges {
+        MAX_CARD_TITLE_CHARS_COMPACT
+    } else {
+        MAX_CARD_TITLE_CHARS_WIDE
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        render_card_enable_controls(ui, script, is_valid, validation_report, emitted_actions);
-
-        let max_title_chars = if !is_valid || ui.available_width() < COMPACT_CARD_WIDTH_THRESHOLD_PX
-        {
-            MAX_CARD_TITLE_CHARS_COMPACT
-        } else {
-            MAX_CARD_TITLE_CHARS_WIDE
-        };
-        let short_name = truncate_display_text(&script.name, max_title_chars);
-        let display_name = if is_dirty {
-            format!("{short_name} *")
-        } else {
-            short_name
-        };
-        let title_response = ui.add(
-            Label::new(rich_bold(
-                display_name,
-                CARD_TITLE_FONT_SIZE_PX,
-                TEXT_PRIMARY,
-            ))
-            .sense(Sense::click()),
+        render_card_header_left_items(
+            ui,
+            script,
+            is_dirty,
+            validation_report,
+            status_info,
+            max_title_chars,
+            emitted_actions,
         );
-        if title_response.clicked() {
-            emitted_actions.push(ActiveDashboardAction::SelectScript(script.id.clone()));
-        }
-        if script.name.chars().count() > max_title_chars {
-            title_response.on_hover_text(&script.name);
-        }
-
-        Frame::NONE
-            .fill(status_info.fill_color)
-            .stroke(Stroke::new(1.0, status_info.border_color))
-            .corner_radius(CornerRadius::same(CORNER_RADIUS_PILL_PX))
-            .inner_margin(Margin::symmetric(9, 3))
-            .show(ui, |ui| {
-                ui.label(rich_mono_bold(
-                    status_info.card_label,
-                    CARD_BADGE_FONT_SIZE_PX,
-                    status_info.ink_color,
-                ));
-            });
-
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let edit_button = build_styled_button(
-                rich_semibold("Edit", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                SURFACE_HOVER,
-                BORDER_STRONG,
-                CORNER_RADIUS_SM_PX,
-                vec2(58.0, CARD_CONTROL_HEIGHT_PX),
-            );
-            if ui.add(edit_button).clicked() {
-                emitted_actions.push(ActiveDashboardAction::EditScript(script.id.clone()));
-            }
-
-            let target_button = build_styled_button(
-                rich_semibold("Target...", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                SURFACE_ELEVATED,
-                BORDER_SUBTLE,
-                CORNER_RADIUS_SM_PX,
-                vec2(0.0, CARD_CONTROL_HEIGHT_PX),
-            );
-            if ui.add(target_button).clicked() {
-                emitted_actions.push(ActiveDashboardAction::OpenTargetPickerForScript(
-                    script.id.clone(),
-                ));
-            }
+            render_card_header_action_buttons_rtl(ui, &script.id, emitted_actions);
         });
     });
+}
+
+fn render_card_header_left_items(
+    ui: &mut Ui,
+    script: &ScriptDocument,
+    is_dirty: bool,
+    validation_report: &ValidationReport,
+    status_info: &crate::ui::active_dashboard::status_classifier::ScriptLiveStatusInfo,
+    max_title_chars: usize,
+    emitted_actions: &mut Vec<ActiveDashboardAction>,
+) {
+    let is_valid = validation_report.is_valid();
+    render_card_enable_controls(ui, script, is_valid, validation_report, emitted_actions);
+
+    let short_name = truncate_display_text(&script.name, max_title_chars);
+    let display_name = if is_dirty {
+        format!("{short_name} *")
+    } else {
+        short_name
+    };
+    let title_response = ui.add(
+        Label::new(rich_bold(
+            display_name,
+            CARD_TITLE_FONT_SIZE_PX,
+            TEXT_PRIMARY,
+        ))
+        .sense(Sense::click()),
+    );
+    if title_response.clicked() {
+        emitted_actions.push(ActiveDashboardAction::SelectScript(script.id.clone()));
+    }
+    if script.name.chars().count() > max_title_chars {
+        title_response.on_hover_text(&script.name);
+    }
+
+    Frame::NONE
+        .fill(status_info.fill_color)
+        .stroke(Stroke::new(1.0, status_info.border_color))
+        .corner_radius(CornerRadius::same(CORNER_RADIUS_PILL_PX))
+        .inner_margin(Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.label(rich_mono_bold(
+                status_info.card_label,
+                CARD_BADGE_FONT_SIZE_PX,
+                status_info.ink_color,
+            ));
+        });
+
+    if script.is_enabled && is_dirty {
+        render_badge_pill(
+            ui,
+            "Unsaved changes",
+            ACCENT_PRIMARY_TINT,
+            ACCENT_PRIMARY,
+            ACCENT_PRIMARY,
+        );
+    }
+}
+
+fn render_card_header_action_buttons(
+    ui: &mut Ui,
+    script_id: &str,
+    emitted_actions: &mut Vec<ActiveDashboardAction>,
+) {
+    let target_button = build_styled_button(
+        rich_semibold("Target...", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+        SURFACE_ELEVATED,
+        BORDER_SUBTLE,
+        CORNER_RADIUS_SM_PX,
+        vec2(0.0, CARD_CONTROL_HEIGHT_PX),
+    );
+    if ui.add(target_button).clicked() {
+        emitted_actions.push(ActiveDashboardAction::OpenTargetPickerForScript(
+            script_id.to_string(),
+        ));
+    }
+
+    let edit_button = build_styled_button(
+        rich_semibold("Edit", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+        SURFACE_HOVER,
+        BORDER_STRONG,
+        CORNER_RADIUS_SM_PX,
+        vec2(58.0, CARD_CONTROL_HEIGHT_PX),
+    );
+    if ui.add(edit_button).clicked() {
+        emitted_actions.push(ActiveDashboardAction::EditScript(script_id.to_string()));
+    }
+}
+
+fn render_card_header_action_buttons_rtl(
+    ui: &mut Ui,
+    script_id: &str,
+    emitted_actions: &mut Vec<ActiveDashboardAction>,
+) {
+    let edit_button = build_styled_button(
+        rich_semibold("Edit", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+        SURFACE_HOVER,
+        BORDER_STRONG,
+        CORNER_RADIUS_SM_PX,
+        vec2(58.0, CARD_CONTROL_HEIGHT_PX),
+    );
+    if ui.add(edit_button).clicked() {
+        emitted_actions.push(ActiveDashboardAction::EditScript(script_id.to_string()));
+    }
+
+    let target_button = build_styled_button(
+        rich_semibold("Target...", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+        SURFACE_ELEVATED,
+        BORDER_SUBTLE,
+        CORNER_RADIUS_SM_PX,
+        vec2(0.0, CARD_CONTROL_HEIGHT_PX),
+    );
+    if ui.add(target_button).clicked() {
+        emitted_actions.push(ActiveDashboardAction::OpenTargetPickerForScript(
+            script_id.to_string(),
+        ));
+    }
 }
 
 fn render_card_enable_controls(

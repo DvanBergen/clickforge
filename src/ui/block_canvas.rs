@@ -80,7 +80,7 @@ pub fn render_block_canvas(
     let mut render_mutations = Vec::new();
     let mut trigger_did_change = false;
 
-    ScrollArea::both()
+    let scroll_output = ScrollArea::both()
         .id_salt(("block_canvas_scroll", script.id.as_str()))
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, _viewport_rect| {
@@ -112,6 +112,7 @@ pub fn render_block_canvas(
                             insert_index: slot_index,
                         },
                         0,
+                        false,
                         &render_context,
                         drag_state,
                         &mut render_mutations,
@@ -120,6 +121,7 @@ pub fn render_block_canvas(
                     ui.add_space(CANVAS_BOTTOM_BREATHING_PX);
                 });
         });
+    let scroll_viewport_rect = scroll_output.inner_rect.intersect(ui.clip_rect());
 
     if trigger_did_change {
         emitted_actions.push(BlockCanvasAction::MarkDirty);
@@ -131,26 +133,36 @@ pub fn render_block_canvas(
 
     if drag_state.is_dragging() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        let previous_target = drag_state
+            .previous_frame_hovered_slot
+            .map(|slot| slot.target_slot);
+        let current_target = drag_state.hovered_slot.map(|slot| slot.target_slot);
+        if previous_target != current_target {
+            ui.ctx().request_repaint();
+        }
     }
 
-    paint_drop_indicator_overlay(ui, drag_state);
+    paint_drop_indicator_overlay(ui, scroll_viewport_rect, drag_state);
     paint_drag_ghost_preview(ui, pointer_pos, drag_state);
 
     let is_pointer_down = ui.input(|input| input.pointer.primary_down());
     let is_escape_pressed = ui.input(|input| input.key_pressed(egui::Key::Escape));
 
     if is_escape_pressed {
-        drag_state.active_drag = None;
-        drag_state.is_hovering_trash_zone = false;
+        drag_state.cancel_active_drag();
+        drag_state.active_canvas_trigger = Some(script.visual_program.trigger.clone());
         return;
     }
 
     if drag_state.is_dragging() && !is_pointer_down {
-        let did_drop_mutate = finalize_active_drag(script, canvas_rect, pointer_pos, drag_state);
+        let did_drop_mutate =
+            finalize_active_drag(script, scroll_viewport_rect, pointer_pos, drag_state);
         if did_drop_mutate {
             emitted_actions.push(BlockCanvasAction::MarkDirty);
         }
     }
+
+    drag_state.active_canvas_trigger = Some(script.visual_program.trigger.clone());
 }
 
 fn render_canvas_toolbar(
@@ -344,7 +356,7 @@ fn apply_render_mutations(
 
 fn finalize_active_drag(
     script: &mut ScriptDocument,
-    canvas_rect: Rect,
+    scroll_viewport_rect: Rect,
     pointer_pos: Option<Pos2>,
     drag_state: &mut BlockDragState,
 ) -> bool {
@@ -352,6 +364,7 @@ fn finalize_active_drag(
         return false;
     };
     let hovered_slot = drag_state.hovered_slot.take();
+    drag_state.previous_frame_hovered_slot = None;
     let dropped_on_trash = drag_state.is_hovering_trash_zone
         || pointer_pos.is_some_and(|pointer| {
             drag_state
@@ -360,11 +373,15 @@ fn finalize_active_drag(
         });
     drag_state.is_hovering_trash_zone = false;
 
-    let is_inside_canvas = pointer_pos.is_some_and(|pointer| canvas_rect.contains(pointer));
+    let is_inside_canvas =
+        pointer_pos.is_some_and(|pointer| scroll_viewport_rect.contains(pointer));
 
     match active_drag.payload {
         BlockDragPayload::ReplaceTrigger(new_trigger) => {
             if drag_state.is_hovering_trigger_hat || is_inside_canvas {
+                if script.visual_program.trigger == new_trigger {
+                    return false;
+                }
                 script.visual_program.trigger = new_trigger;
                 return true;
             }
@@ -403,13 +420,19 @@ fn finalize_active_drag(
     }
 }
 
-fn paint_drop_indicator_overlay(ui: &Ui, drag_state: &BlockDragState) {
+fn paint_drop_indicator_overlay(ui: &Ui, viewport_clip_rect: Rect, drag_state: &BlockDragState) {
     if drag_state.is_hovering_trash_zone {
         return;
     }
     let Some(hovered_slot) = drag_state.hovered_slot else {
         return;
     };
+    if !viewport_clip_rect
+        .y_range()
+        .contains(hovered_slot.indicator_line_y_px)
+    {
+        return;
+    }
     let line_left = pos2(
         hovered_slot.indicator_min_x_px,
         hovered_slot.indicator_line_y_px,
@@ -418,10 +441,13 @@ fn paint_drop_indicator_overlay(ui: &Ui, drag_state: &BlockDragState) {
         hovered_slot.indicator_max_x_px,
         hovered_slot.indicator_line_y_px,
     );
-    let overlay_painter = ui.ctx().layer_painter(egui::LayerId::new(
-        Order::Foreground,
-        Id::unique("block_drop_indicator_layer"),
-    ));
+    let overlay_painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(
+            Order::Foreground,
+            Id::unique("block_drop_indicator_layer"),
+        ))
+        .with_clip_rect(viewport_clip_rect);
 
     let glow_color = Color32::from_rgba_unmultiplied(
         ACCENT_PRIMARY.r(),

@@ -28,7 +28,7 @@ const WINE_RUNTIME_INDICATORS: [&str; 7] = [
     "pressure-vessel",
 ];
 
-const WINE_BACKGROUND_EXECUTABLES: [&str; 16] = [
+const WINE_BACKGROUND_EXECUTABLES: [&str; 17] = [
     "services.exe",
     "winedevice.exe",
     "plugplay.exe",
@@ -45,6 +45,7 @@ const WINE_BACKGROUND_EXECUTABLES: [&str; 16] = [
     "csrss.exe",
     "crss.exe",
     "msedgewebview2.exe",
+    "umu.exe",
 ];
 
 #[derive(Debug, Clone)]
@@ -101,13 +102,26 @@ pub fn parse_parent_pid_from_stat(stat_contents: &str) -> Option<u32> {
 }
 
 /// Extracts a Windows `.exe` basename (case-insensitive) from parsed command-line tokens.
+///
+/// Scans all tokens and embedded command-line segments, preferring the first non-helper `.exe`
+/// over Wine/Steam launcher binaries (`start.exe`, `steam.exe`, `umu.exe`, etc.).
 pub fn extract_windows_exe_basename(command_tokens: &[String]) -> Option<String> {
+    let mut fallback_helper_exe: Option<String> = None;
+    let mut token_candidates = Vec::new();
+
     for raw_token in command_tokens {
-        if let Some(exe_name) = extract_exe_basename_from_token(raw_token) {
-            return Some(exe_name);
+        token_candidates.clear();
+        collect_exe_basenames_from_token(raw_token, &mut token_candidates);
+        for candidate_exe in token_candidates.drain(..) {
+            if !is_wine_background_executable(&candidate_exe) {
+                return Some(candidate_exe);
+            }
+            if fallback_helper_exe.is_none() {
+                fallback_helper_exe = Some(candidate_exe);
+            }
         }
     }
-    None
+    fallback_helper_exe
 }
 
 /// Extracts the Steam App ID from NUL-delimited `/proc/<pid>/environ` bytes.
@@ -205,39 +219,103 @@ fn format_command_line_preview(command_tokens: &[String]) -> String {
     joined.chars().take(MAX_STORED_COMMAND_LINE_CHARS).collect()
 }
 
-fn extract_exe_basename_from_token(raw_token: &str) -> Option<String> {
-    let direct_candidate = normalize_candidate_path(raw_token);
-    if ends_with_exe_ignore_case(direct_candidate) {
-        return extract_path_basename(direct_candidate);
-    }
+const WINDOWS_EXE_EXTENSION_BYTES: usize = 4;
 
-    // Some Wine processes pack a full Windows command line with arguments into argv[0].
+fn collect_exe_basenames_from_token(raw_token: &str, collected_names: &mut Vec<String>) {
     let lower_token = raw_token.to_ascii_lowercase();
-    let exe_match_index = lower_token.find(".exe")?;
-    let exe_end_index = exe_match_index.checked_add(4)?;
-    let trailing_char = raw_token.get(exe_end_index..)?.chars().next();
-    let has_valid_boundary = trailing_char
-        .is_none_or(|character| character.is_whitespace() || matches!(character, '"' | '\''));
-    if !has_valid_boundary {
-        return None;
+    let mut search_offset_bytes: usize = 0;
+    let mut segment_start_bytes: usize = 0;
+
+    while let Some(slice_to_search) = lower_token.get(search_offset_bytes..) {
+        let Some(relative_match_bytes) = slice_to_search.find(".exe") else {
+            break;
+        };
+        let exe_match_start_bytes = search_offset_bytes.saturating_add(relative_match_bytes);
+        let exe_match_end_bytes = exe_match_start_bytes.saturating_add(WINDOWS_EXE_EXTENSION_BYTES);
+        search_offset_bytes = exe_match_end_bytes;
+
+        let trailing_char = raw_token
+            .get(exe_match_end_bytes..)
+            .and_then(|tail| tail.chars().next());
+        let has_valid_boundary = trailing_char
+            .is_none_or(|character| character.is_whitespace() || matches!(character, '"' | '\''));
+        if !has_valid_boundary {
+            continue;
+        }
+
+        let Some(segment_slice) = raw_token.get(segment_start_bytes..exe_match_end_bytes) else {
+            continue;
+        };
+        let scoped_slice = narrow_quoted_segment_if_closed(segment_slice, trailing_char);
+        let cleaned_segment = normalize_candidate_path(scoped_slice);
+        if let Some(basename) = extract_path_basename(cleaned_segment) {
+            collected_names.push(basename);
+        }
+        segment_start_bytes = advance_past_whitespace_and_flags(raw_token, exe_match_end_bytes);
+    }
+}
+
+fn narrow_quoted_segment_if_closed(segment_slice: &str, trailing_char: Option<char>) -> &str {
+    let Some(quote_char) = trailing_char.filter(|character| matches!(character, '"' | '\'')) else {
+        return segment_slice;
+    };
+    let Some(opening_quote_index) = segment_slice.rfind(quote_char) else {
+        return segment_slice;
+    };
+    segment_slice
+        .get(opening_quote_index.saturating_add(1)..)
+        .unwrap_or(segment_slice)
+}
+
+fn advance_past_whitespace_and_flags(raw_token: &str, after_match_bytes: usize) -> usize {
+    let mut cursor_bytes = after_match_bytes;
+    if let Some(remainder) = raw_token.get(cursor_bytes..)
+        && let Some(first_char) = remainder.chars().next()
+        && matches!(first_char, '"' | '\'')
+    {
+        cursor_bytes = cursor_bytes.saturating_add(first_char.len_utf8());
     }
 
-    let prefix_slice = raw_token.get(..exe_end_index)?;
-    let cleaned_prefix = normalize_candidate_path(prefix_slice);
-    extract_path_basename(cleaned_prefix)
+    loop {
+        let Some(remainder) = raw_token.get(cursor_bytes..) else {
+            return raw_token.len();
+        };
+        let leading_whitespace_bytes = remainder.len().saturating_sub(remainder.trim_start().len());
+        cursor_bytes = cursor_bytes.saturating_add(leading_whitespace_bytes);
+
+        let Some(trimmed_remainder) = raw_token.get(cursor_bytes..) else {
+            return raw_token.len();
+        };
+        let next_token_len_bytes = trimmed_remainder
+            .find(char::is_whitespace)
+            .unwrap_or(trimmed_remainder.len());
+        let next_token = &trimmed_remainder[..next_token_len_bytes];
+        if !is_command_line_flag_token(next_token) {
+            return cursor_bytes;
+        }
+        cursor_bytes = cursor_bytes.saturating_add(next_token_len_bytes);
+    }
+}
+
+fn is_command_line_flag_token(token_text: &str) -> bool {
+    if token_text.is_empty() {
+        return false;
+    }
+    let lower_text = token_text.to_ascii_lowercase();
+    if lower_text.contains(".exe") || token_text.contains('\\') || token_text.contains(':') {
+        return false;
+    }
+    if token_text.starts_with('-') {
+        return true;
+    }
+    let Some(after_leading_slash) = token_text.strip_prefix('/') else {
+        return false;
+    };
+    !after_leading_slash.is_empty() && !after_leading_slash.contains('/')
 }
 
 fn normalize_candidate_path(raw_text: &str) -> &str {
     raw_text.trim().trim_matches(['"', '\''])
-}
-
-fn ends_with_exe_ignore_case(candidate_text: &str) -> bool {
-    let Some(suffix_start) = candidate_text.len().checked_sub(4) else {
-        return false;
-    };
-    candidate_text
-        .get(suffix_start..)
-        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".exe"))
 }
 
 fn extract_path_basename(path_text: &str) -> Option<String> {
@@ -424,6 +502,64 @@ mod tests {
         assert_eq!(
             extract_steam_app_id_from_environ(zero_environ).as_deref(),
             Some("1245620")
+        );
+    }
+
+    #[test]
+    fn prefers_real_game_exe_over_wine_steam_helpers_and_scans_past_dot_exe_directories() {
+        let start_wrapper_tokens = vec![
+            "C:\\windows\\system32\\start.exe".to_string(),
+            "/unix".to_string(),
+            "Z:\\games\\HereComesTheHorde.exe".to_string(),
+            "--fullscreen".to_string(),
+        ];
+        assert_eq!(
+            extract_windows_exe_basename(&start_wrapper_tokens).as_deref(),
+            Some("HereComesTheHorde.exe")
+        );
+
+        let umu_and_steam_tokens = vec![
+            "C:\\windows\\system32\\umu.exe".to_string(),
+            "C:\\windows\\system32\\steam.exe".to_string(),
+            "Z:\\SteamLibrary\\EldenRing.exe".to_string(),
+        ];
+        assert_eq!(
+            extract_windows_exe_basename(&umu_and_steam_tokens).as_deref(),
+            Some("EldenRing.exe")
+        );
+
+        let packed_start_line = vec![
+            "C:\\windows\\system32\\start.exe /b /unix Z:\\games\\MyGame.exe -dx11".to_string(),
+        ];
+        assert_eq!(
+            extract_windows_exe_basename(&packed_start_line).as_deref(),
+            Some("MyGame.exe")
+        );
+
+        let packed_no_slash_line = vec!["start.exe /unix GameClient.exe".to_string()];
+        assert_eq!(
+            extract_windows_exe_basename(&packed_no_slash_line).as_deref(),
+            Some("GameClient.exe")
+        );
+
+        let quoted_packed_line =
+            vec!["\"C:\\windows\\steam.exe\" \"Z:\\My Games\\Cool Game.exe\" --play".to_string()];
+        assert_eq!(
+            extract_windows_exe_basename(&quoted_packed_line).as_deref(),
+            Some("Cool Game.exe")
+        );
+
+        let dir_with_exe_segment =
+            vec!["Z:\\mnt\\games\\mods.exe.dir\\RealGame.exe --play".to_string()];
+        assert_eq!(
+            extract_windows_exe_basename(&dir_with_exe_segment).as_deref(),
+            Some("RealGame.exe")
+        );
+
+        let helper_only_tokens = vec!["C:\\windows\\system32\\services.exe".to_string()];
+        assert_eq!(
+            extract_windows_exe_basename(&helper_only_tokens).as_deref(),
+            Some("services.exe")
         );
     }
 

@@ -1,7 +1,7 @@
 mod script_cards;
 mod status_classifier;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use egui::{
     Align, Button, Color32, CornerRadius, Frame, Label, Layout, Margin, Rect, RichText, ScrollArea,
@@ -26,7 +26,7 @@ use status_classifier::{
     DEFAULT_UINPUT_OFFLINE_HINT, SELF_WINDOW_PAUSE_NOTE, classify_global_engine_state,
 };
 
-pub(crate) use status_classifier::classify_script_live_status;
+pub(crate) use status_classifier::{classify_script_live_status, resolve_effective_live_script};
 
 pub(crate) const HERO_BUTTON_HEIGHT_PX: f32 = 34.0;
 const STATE_BAR_WIDTH_PX: f32 = 4.0;
@@ -47,8 +47,11 @@ pub enum ActiveDashboardAction {
     EditScript(String),
     OpenEditorTab,
     OpenNewScriptModal,
+    OpenBlueprintsModal,
     OpenTargetPickerForScript(String),
     ToggleScriptEnabled { script_id: String, is_enabled: bool },
+    SaveAndApplyScript(String),
+    RevertScript(String),
     EmergencyStopAll,
     ClearEmergencyStop,
     DisableAllScripts,
@@ -58,6 +61,7 @@ pub enum ActiveDashboardAction {
 /// Read-only projection passed into `render_active_dashboard`.
 pub struct ActiveDashboardViewModel<'frame> {
     pub scripts: &'frame [ScriptDocument],
+    pub last_synced_scripts_by_id: &'frame HashMap<String, ScriptDocument>,
     pub custom_blocks: &'frame [CustomBlockDefinition],
     pub selected_script_id: Option<&'frame str>,
     pub dirty_script_ids: &'frame HashSet<String>,
@@ -145,7 +149,12 @@ fn render_global_status_hero_card(
     view_model: &ActiveDashboardViewModel<'_>,
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
-    let summary = classify_global_engine_state(view_model.scripts, view_model.snapshot);
+    let summary = classify_global_engine_state(
+        view_model.scripts,
+        view_model.last_synced_scripts_by_id,
+        view_model.dirty_script_ids,
+        view_model.snapshot,
+    );
     let is_stopped = view_model.snapshot.is_emergency_stopped;
     let is_wide_layout = ui.available_width() >= HERO_WIDE_LAYOUT_THRESHOLD_PX;
 
@@ -309,12 +318,9 @@ fn render_target_and_hardware_strip(
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
     let snapshot = view_model.snapshot;
-    let has_enabled_selected_game = view_model
-        .scripts
-        .iter()
-        .any(|script| script.is_enabled && !script.target_scope.is_global());
+    let has_any_enabled_script = view_model.scripts.iter().any(|script| script.is_enabled);
     let should_show_self_window_guard =
-        snapshot.is_paused_for_self_window && has_enabled_selected_game;
+        snapshot.is_paused_for_self_window && has_any_enabled_script;
     let is_wide_strip = ui.available_width() >= STRIP_WIDE_LAYOUT_THRESHOLD_PX;
     let max_title_chars = if is_wide_strip {
         MAX_STRIP_TITLE_CHARS_WIDE

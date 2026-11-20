@@ -126,26 +126,32 @@ impl NiriEventStream {
         Ok(Self { reader })
     }
 
-    /// Reads the next event line, returning `Ok(None)` when a read timeout elapses cleanly.
+    /// Reads the next event line, returning `Ok(None)` when a read timeout or signal interrupt elapses cleanly.
     pub fn read_next_event(&mut self) -> Result<Option<NiriStreamEvent>, String> {
         let line_result = read_bounded_ipc_line(&mut self.reader);
-        match line_result {
-            Ok(line_text) => {
-                if line_text.is_empty() {
-                    return Err("niri EventStream closed by compositor".to_string());
-                }
-                parse_event_stream_line(&line_text).map(Some)
+        classify_niri_stream_read_result(line_result)
+    }
+}
+
+fn classify_niri_stream_read_result(
+    line_result: io::Result<String>,
+) -> Result<Option<NiriStreamEvent>, String> {
+    match line_result {
+        Ok(line_text) => {
+            if line_text.is_empty() {
+                return Err("niri EventStream closed by compositor".to_string());
             }
-            Err(io_error)
-                if matches!(
-                    io_error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(io_error) => Err(format!("niri EventStream read failed: {io_error}")),
+            parse_event_stream_line(&line_text).map(Some)
         }
+        Err(io_error)
+            if matches!(
+                io_error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(io_error) => Err(format!("niri EventStream read failed: {io_error}")),
     }
 }
 
@@ -547,5 +553,38 @@ mod tests {
         let error_reply = r#"{"Err":"unsupported request"}"#;
         assert!(parse_windows_response(error_reply).is_err());
         assert!(parse_event_stream_line("{not-valid-json").is_err());
+    }
+
+    #[test]
+    fn treats_eintr_would_block_and_timed_out_as_retryable_none_on_event_stream() {
+        assert_eq!(
+            classify_niri_stream_read_result(Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "EINTR",
+            ))),
+            Ok(None)
+        );
+        assert_eq!(
+            classify_niri_stream_read_result(Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "EAGAIN",
+            ))),
+            Ok(None)
+        );
+        assert_eq!(
+            classify_niri_stream_read_result(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timeout",
+            ))),
+            Ok(None)
+        );
+        assert!(classify_niri_stream_read_result(Ok(String::new())).is_err());
+        assert!(
+            classify_niri_stream_read_result(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "closed",
+            )))
+            .is_err()
+        );
     }
 }

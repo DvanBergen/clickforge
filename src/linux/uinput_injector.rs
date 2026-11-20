@@ -25,10 +25,54 @@ const HI_RES_WHEEL_UNITS_PER_DETENT: i32 = 120;
 const KEY_STATE_RELEASED: i32 = 0;
 const KEY_STATE_PRESSED: i32 = 1;
 
-struct UinputDeviceState {
-    virtual_device: VirtualDevice,
+#[derive(Debug, Default)]
+struct PressedCodeTracker {
     script_pressed_codes: HashSet<EvdevKeyCode>,
     forwarded_pressed_codes: HashSet<EvdevKeyCode>,
+}
+
+impl PressedCodeTracker {
+    fn record_script_transition(&mut self, evdev_code: EvdevKeyCode, is_pressed: bool) {
+        if is_pressed {
+            self.script_pressed_codes.insert(evdev_code);
+        } else {
+            self.script_pressed_codes.remove(&evdev_code);
+        }
+    }
+
+    fn record_forwarded_events(&mut self, raw_events: &[InputEvent]) {
+        for input_event in raw_events {
+            if let EventSummary::Key(_, evdev_code, event_value) = input_event.destructure() {
+                if event_value == KEY_STATE_PRESSED {
+                    self.forwarded_pressed_codes.insert(evdev_code);
+                } else if event_value == KEY_STATE_RELEASED {
+                    self.forwarded_pressed_codes.remove(&evdev_code);
+                }
+            }
+        }
+    }
+
+    fn drain_script_only(&mut self) -> Vec<EvdevKeyCode> {
+        self.script_pressed_codes
+            .drain()
+            .filter(|evdev_code| !self.forwarded_pressed_codes.contains(evdev_code))
+            .collect()
+    }
+
+    fn drain_forwarded_only(&mut self) -> Vec<EvdevKeyCode> {
+        self.forwarded_pressed_codes.drain().collect()
+    }
+
+    fn drain_all_for_drop(&mut self) -> Vec<EvdevKeyCode> {
+        let mut combined_codes = std::mem::take(&mut self.script_pressed_codes);
+        combined_codes.extend(self.forwarded_pressed_codes.drain());
+        combined_codes.into_iter().collect()
+    }
+}
+
+struct UinputDeviceState {
+    virtual_device: VirtualDevice,
+    pressed_tracker: PressedCodeTracker,
 }
 
 /// Persistent Linux `/dev/uinput` virtual mouse and keyboard emitter.
@@ -55,8 +99,7 @@ impl UinputInjector {
         Ok(Self {
             device_state: Mutex::new(UinputDeviceState {
                 virtual_device,
-                script_pressed_codes: HashSet::new(),
-                forwarded_pressed_codes: HashSet::new(),
+                pressed_tracker: PressedCodeTracker::default(),
             }),
         })
     }
@@ -78,15 +121,7 @@ impl UinputInjector {
                 detail: format!("Failed forwarding grabbed pointer events: {io_error}"),
             })?;
 
-        for input_event in raw_events {
-            if let EventSummary::Key(_, evdev_code, event_value) = input_event.destructure() {
-                if event_value == KEY_STATE_PRESSED {
-                    guard.forwarded_pressed_codes.insert(evdev_code);
-                } else if event_value == KEY_STATE_RELEASED {
-                    guard.forwarded_pressed_codes.remove(&evdev_code);
-                }
-            }
-        }
+        guard.pressed_tracker.record_forwarded_events(raw_events);
         Ok(())
     }
 
@@ -96,7 +131,7 @@ impl UinputInjector {
             .device_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let codes_to_release: Vec<EvdevKeyCode> = guard.forwarded_pressed_codes.drain().collect();
+        let codes_to_release = guard.pressed_tracker.drain_forwarded_only();
         emit_release_batch(&mut guard.virtual_device, &codes_to_release)
     }
 
@@ -122,11 +157,9 @@ impl UinputInjector {
                 detail: format!("Failed emitting key event {:?}: {io_error}", evdev_code),
             })?;
 
-        if is_pressed {
-            guard.script_pressed_codes.insert(evdev_code);
-        } else {
-            guard.script_pressed_codes.remove(&evdev_code);
-        }
+        guard
+            .pressed_tracker
+            .record_script_transition(evdev_code, is_pressed);
         Ok(())
     }
 }
@@ -197,16 +230,20 @@ impl InputSink for UinputInjector {
             .device_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut combined_codes = std::mem::take(&mut guard.script_pressed_codes);
-        combined_codes.extend(guard.forwarded_pressed_codes.drain());
-        let release_list: Vec<EvdevKeyCode> = combined_codes.into_iter().collect();
-        emit_release_batch(&mut guard.virtual_device, &release_list)
+        let codes_to_release = guard.pressed_tracker.drain_script_only();
+        emit_release_batch(&mut guard.virtual_device, &codes_to_release)
     }
 }
 
 impl Drop for UinputInjector {
     fn drop(&mut self) {
-        if let Err(release_error) = self.release_all_pressed() {
+        let mut guard = self
+            .device_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let codes_to_release = guard.pressed_tracker.drain_all_for_drop();
+        if let Err(release_error) = emit_release_batch(&mut guard.virtual_device, &codes_to_release)
+        {
             warn!("Failed releasing virtual keys during UinputInjector drop: {release_error}");
         }
     }
@@ -486,5 +523,47 @@ mod tests {
             }
             other_error => Err(format!("expected PermissionDenied, got {other_error:?}")),
         }
+    }
+
+    #[test]
+    fn pressed_code_tracker_isolates_script_releases_from_forwarded_physical_buttons() {
+        let mut tracker = PressedCodeTracker::default();
+        tracker.record_script_transition(EvdevKeyCode::BTN_LEFT, true);
+        tracker.record_script_transition(EvdevKeyCode::KEY_W, true);
+        let forwarded_press = *KeyEvent::new(EvdevKeyCode::BTN_RIGHT, KEY_STATE_PRESSED);
+        tracker.record_forwarded_events(&[forwarded_press]);
+
+        let script_only_releases = tracker.drain_script_only();
+        assert_eq!(script_only_releases.len(), 2);
+        assert!(script_only_releases.contains(&EvdevKeyCode::BTN_LEFT));
+        assert!(script_only_releases.contains(&EvdevKeyCode::KEY_W));
+        assert!(!script_only_releases.contains(&EvdevKeyCode::BTN_RIGHT));
+
+        // Forwarded BTN_RIGHT must remain tracked until explicit ungrab/disconnect release.
+        let forwarded_releases = tracker.drain_forwarded_only();
+        assert_eq!(forwarded_releases, vec![EvdevKeyCode::BTN_RIGHT]);
+        assert!(tracker.drain_forwarded_only().is_empty());
+    }
+
+    #[test]
+    fn pressed_code_tracker_drop_drains_both_script_and_forwarded_codes_deduplicated() {
+        let mut tracker = PressedCodeTracker::default();
+        tracker.record_script_transition(EvdevKeyCode::BTN_RIGHT, true);
+        tracker.record_script_transition(EvdevKeyCode::KEY_SPACE, true);
+        let forwarded_press = *KeyEvent::new(EvdevKeyCode::BTN_RIGHT, KEY_STATE_PRESSED);
+        tracker.record_forwarded_events(&[forwarded_press]);
+
+        // Script release must not release a button still physically held in forwarded state.
+        let script_releases = tracker.drain_script_only();
+        assert_eq!(script_releases, vec![EvdevKeyCode::KEY_SPACE]);
+
+        // Re-press another script key, then verify drop releases both sets deduplicated.
+        tracker.record_script_transition(EvdevKeyCode::KEY_E, true);
+        tracker.record_script_transition(EvdevKeyCode::BTN_RIGHT, true);
+        let drop_releases = tracker.drain_all_for_drop();
+        assert_eq!(drop_releases.len(), 2);
+        assert!(drop_releases.contains(&EvdevKeyCode::KEY_E));
+        assert!(drop_releases.contains(&EvdevKeyCode::BTN_RIGHT));
+        assert!(tracker.drain_all_for_drop().is_empty());
     }
 }

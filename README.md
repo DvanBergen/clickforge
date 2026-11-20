@@ -41,6 +41,14 @@ A seeded starter script (`Building Upgrade Rapid Clicker`) is created on first l
 - Step 2: `Mouse Click Left (12 ms hold)`
 - Bindings: Hard Kill-Switch `F8`, Arm Toggle `F6`, `Intercept Trigger` enabled
 
+## Pre-Built Blueprints and Snippets Gallery
+
+Open **Blueprints** from the sidebar, the **New Script** modal, empty-workspace views, the `My Blocks` palette (`Starter Tiles...`), or the Rust Editor toolbar (`Snippets...`) to browse built-in templates across three tabs:
+
+- **`Visual Blueprints` (8 templates):** Grouped under `Clicking`, `Gaming`, `Typing`, and `Utility`, covering chord rapid clicking (`Shift + LMB`), drag-safe click/hold switching, AFK anti-idle movement, loot spamming, toggle auto-sprint, quick chat macros, 5-click bursts with variable counters, and chance-based skill cycles. Each preview shows the block outline, editable script name, target scope, and Hard Kill-Switch quick-picks (defaulting to `Bind Later` so Save and Enable stay gated until bound).
+- **`Starter Tiles` (5 reusable tiles):** Adds `My Blocks` tiles (`Humanized Left Click`, `Quick Double Click`, `Drag-Safe LMB Hold`, `Chat Line Macro`, and `Humanized Pause`) to the custom tile library or inserts them directly into an open Visual Blocks script while respecting the `64`-tile cap.
+- **`Rust Snippets` (5 full blueprints, 3 code fragments):** Provides compiling `clickforge_sdk` blueprints (chord clicker, drag-safe switch, F7 toggle auto-clicker, `Instant`-based cooldown skill rotation, and humanized chat macro) alongside cursor-aware code fragments that insert at the Rust editor cursor or inside the main `while !script_context.should_stop()` loop when unfocused.
+
 ## Mandatory Hard Kill-Switch Safety Gate
 
 Safety checks run across script validation, repository persistence, Rust compilation, the background coordinator, and the desktop UI:

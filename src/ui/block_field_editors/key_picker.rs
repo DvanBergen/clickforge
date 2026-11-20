@@ -3,8 +3,8 @@ use std::hash::Hash;
 
 use clickforge_sdk::{InputTrigger, KeyCode, MouseButton};
 use egui::{
-    Button, ComboBox, CornerRadius, Event, Id, Popup, PopupCloseBehavior, ScrollArea, Sense,
-    Stroke, TextEdit, Ui, vec2,
+    Button, ComboBox, CornerRadius, Event, Id, Key, Modifiers, Popup, PopupCloseBehavior,
+    ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
 };
 
 use crate::ui::theme::{
@@ -213,13 +213,19 @@ fn render_key_picker_popup_contents(
         && let Some(captured_key) = detect_popup_key_press(ui)
     {
         popup_state.is_capturing_key = false;
-        if captured_key != KeyCode::Escape {
+        if captured_key == KeyCode::Escape {
+            consume_popup_key_press(ui, Key::Escape);
+        } else {
+            if captured_key == KeyCode::Enter {
+                consume_popup_key_press(ui, Key::Enter);
+            }
             return Some(captured_key);
         }
     }
 
     ui.add_space(6.0);
     let query = popup_state.search_query.trim().to_ascii_lowercase();
+    let is_capturing_key = popup_state.is_capturing_key;
     let mut picked_key = None;
     ScrollArea::vertical()
         .max_width(KEY_PICKER_POPUP_WIDTH_PX)
@@ -234,27 +240,35 @@ fn render_key_picker_popup_contents(
             picked_key = if query.is_empty() {
                 render_categorized_key_grids(ui, current_key)
             } else {
-                render_filtered_key_grid(ui, current_key, &query)
+                render_filtered_key_grid(ui, current_key, &query, is_capturing_key)
             };
         });
     picked_key
+}
+
+fn consume_popup_key_press(ui: &Ui, target_key: Key) {
+    ui.input_mut(|input| {
+        input.consume_key(Modifiers::NONE, target_key);
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                Event::Key {
+                    key,
+                    pressed: true,
+                    ..
+                } if *key == target_key
+            )
+        });
+    });
 }
 
 fn render_filtered_key_grid(
     ui: &mut Ui,
     current_key: KeyCode,
     normalized_query: &str,
+    is_capturing_key: bool,
 ) -> Option<KeyCode> {
-    let matched_keys: Vec<KeyCode> = KeyCode::all_keys()
-        .iter()
-        .copied()
-        .filter(|candidate| {
-            candidate
-                .display_label()
-                .to_ascii_lowercase()
-                .contains(normalized_query)
-        })
-        .collect();
+    let matched_keys = filter_and_rank_keys(normalized_query);
     if matched_keys.is_empty() {
         ui.label(rich_semibold(
             "No keys match your search",
@@ -263,15 +277,54 @@ fn render_filtered_key_grid(
         ));
         return None;
     }
-    if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-        return matched_keys.first().copied();
+    let enter_target_key = matched_keys.first().copied();
+    if !is_capturing_key && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
+        return enter_target_key;
     }
 
     let packed_rows = pack_keys_into_bounded_rows(&matched_keys, KEY_PICKER_CONTENT_WIDTH_PX);
     for row_keys in packed_rows {
-        if let Some(selected_key) = render_variable_width_key_row(ui, current_key, &row_keys) {
+        if let Some(selected_key) =
+            render_variable_width_key_row(ui, current_key, enter_target_key, &row_keys)
+        {
             return Some(selected_key);
         }
+    }
+    None
+}
+
+fn filter_and_rank_keys(normalized_query: &str) -> Vec<KeyCode> {
+    let mut ranked_matches: Vec<(u8, KeyCode)> = KeyCode::all_keys()
+        .iter()
+        .copied()
+        .filter_map(|candidate_key| {
+            let lower_label = candidate_key.display_label().to_ascii_lowercase();
+            let rank = compute_key_match_rank(&lower_label, normalized_query)?;
+            Some((rank, candidate_key))
+        })
+        .collect();
+    ranked_matches.sort_by_key(|(match_rank, _)| *match_rank);
+    ranked_matches
+        .into_iter()
+        .map(|(_, candidate_key)| candidate_key)
+        .collect()
+}
+
+fn compute_key_match_rank(lower_label: &str, normalized_query: &str) -> Option<u8> {
+    if lower_label == normalized_query {
+        return Some(0);
+    }
+    if lower_label.starts_with(normalized_query) {
+        return Some(1);
+    }
+    if lower_label
+        .split_whitespace()
+        .any(|word| word.starts_with(normalized_query))
+    {
+        return Some(2);
+    }
+    if lower_label.contains(normalized_query) {
+        return Some(3);
     }
     None
 }
@@ -316,7 +369,7 @@ fn render_fixed_column_key_rows(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(KEYCAP_GAP_PX, KEYCAP_GAP_PX);
             for candidate in key_chunk {
-                if render_single_keycap_button(ui, current_key, *candidate, cell_width_px) {
+                if render_single_keycap_button(ui, current_key, None, *candidate, cell_width_px) {
                     selected_in_row = Some(*candidate);
                 }
             }
@@ -331,6 +384,7 @@ fn render_fixed_column_key_rows(
 fn render_variable_width_key_row(
     ui: &mut Ui,
     current_key: KeyCode,
+    enter_target_key: Option<KeyCode>,
     row_keys: &[KeyCode],
 ) -> Option<KeyCode> {
     let mut selected_in_row = None;
@@ -338,7 +392,13 @@ fn render_variable_width_key_row(
         ui.spacing_mut().item_spacing = vec2(KEYCAP_GAP_PX, KEYCAP_GAP_PX);
         for candidate in row_keys {
             let button_width_px = estimate_keycap_width_px(*candidate);
-            if render_single_keycap_button(ui, current_key, *candidate, button_width_px) {
+            if render_single_keycap_button(
+                ui,
+                current_key,
+                enter_target_key,
+                *candidate,
+                button_width_px,
+            ) {
                 selected_in_row = Some(*candidate);
             }
         }
@@ -349,13 +409,18 @@ fn render_variable_width_key_row(
 fn render_single_keycap_button(
     ui: &mut Ui,
     current_key: KeyCode,
+    enter_target_key: Option<KeyCode>,
     candidate_key: KeyCode,
     min_width_px: f32,
 ) -> bool {
-    let (fill, border, ink) = if candidate_key == current_key {
-        (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY)
+    let is_current = candidate_key == current_key;
+    let is_enter_target = enter_target_key == Some(candidate_key);
+    let (fill, border, stroke_width_px, ink) = if is_current {
+        (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, 1.5, ACCENT_PRIMARY)
+    } else if is_enter_target {
+        (SURFACE_ELEVATED, ACCENT_PRIMARY, 1.75, TEXT_PRIMARY)
     } else {
-        (SURFACE_ELEVATED, BORDER_SUBTLE, TEXT_PRIMARY)
+        (SURFACE_ELEVATED, BORDER_SUBTLE, 1.0, TEXT_PRIMARY)
     };
     let button = Button::new(rich_mono_bold(
         candidate_key.display_label(),
@@ -363,10 +428,14 @@ fn render_single_keycap_button(
         ink,
     ))
     .fill(fill)
-    .stroke(Stroke::new(1.0, border))
+    .stroke(Stroke::new(stroke_width_px, border))
     .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
     .min_size(vec2(min_width_px, KEYCAP_HEIGHT_PX));
-    ui.add(button).clicked()
+    let mut response = ui.add(button);
+    if is_enter_target {
+        response = response.on_hover_text("Press Enter to select");
+    }
+    response.clicked()
 }
 
 fn estimate_keycap_width_px(key_code: KeyCode) -> f32 {
@@ -455,5 +524,26 @@ mod tests {
             );
         }
         assert_eq!(total_packed_keys, KeyCode::all_keys().len());
+    }
+
+    #[test]
+    fn filtered_key_ranking_prefers_exact_then_prefix_then_word_prefix_then_substring() {
+        let up_matches = filter_and_rank_keys("up");
+        assert_eq!(up_matches.first().copied(), Some(KeyCode::Up));
+        assert_eq!(up_matches.get(1).copied(), Some(KeyCode::PageUp));
+        assert!(up_matches.contains(&KeyCode::LeftSuper));
+
+        let f1_matches = filter_and_rank_keys("f1");
+        assert_eq!(f1_matches.first().copied(), Some(KeyCode::F1));
+
+        let enter_matches = filter_and_rank_keys("enter");
+        assert_eq!(enter_matches.first().copied(), Some(KeyCode::Enter));
+        assert_eq!(enter_matches.get(1).copied(), Some(KeyCode::NumpadEnter));
+
+        let left_matches = filter_and_rank_keys("left");
+        assert!(matches!(
+            left_matches.first().copied(),
+            Some(KeyCode::Left | KeyCode::LeftShift)
+        ));
     }
 }

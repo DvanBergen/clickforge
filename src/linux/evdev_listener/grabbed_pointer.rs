@@ -9,7 +9,9 @@ use crate::linux::trigger_interceptor::{GrabbedEventDecision, classify_grabbed_p
 use crate::linux::uinput_injector::UinputInjector;
 use crate::models::runtime_contracts::TriggerInterceptSpec;
 
-use super::{KEY_STATE_PRESSED, KEY_STATE_RELEASED, SharedPhysicalInputState};
+use super::device_pool::MonitoredInputDevice;
+use super::physical_state::{SharedPhysicalInputState, record_device_trigger_transition};
+use super::{KEY_STATE_PRESSED, KEY_STATE_RELEASED};
 
 const FORWARDED_FRAME_INITIAL_CAPACITY: usize = 16;
 
@@ -19,7 +21,7 @@ pub(super) fn process_grabbed_batch(
     uinput_injector: Option<&UinputInjector>,
     shared_state: &SharedPhysicalInputState,
     self_window_active_flag: &AtomicBool,
-    is_suppressed_trigger_held: &mut bool,
+    monitored_device: &mut MonitoredInputDevice,
     event_sender: &SyncSender<(InputTrigger, bool)>,
 ) -> Result<(), String> {
     let Some(injector) = uinput_injector else {
@@ -33,20 +35,30 @@ pub(super) fn process_grabbed_batch(
             *input_event,
             intercept_spec,
             shared_state,
-            is_suppressed_trigger_held,
+            &mut monitored_device.is_suppressed_trigger_held,
             is_self_window_active,
         ) {
             GrabbedEventDecision::SuppressTrigger {
                 trigger,
                 is_pressed,
             } => {
-                shared_state.record_transition(trigger, is_pressed);
-                let _ = event_sender.try_send((trigger, is_pressed));
+                record_device_trigger_transition(
+                    &mut monitored_device.pressed_triggers,
+                    shared_state,
+                    event_sender,
+                    trigger,
+                    is_pressed,
+                );
             }
             GrabbedEventDecision::ForwardEvent { mapped_transition } => {
                 if let Some((trigger, is_pressed)) = mapped_transition {
-                    shared_state.record_transition(trigger, is_pressed);
-                    let _ = event_sender.try_send((trigger, is_pressed));
+                    record_device_trigger_transition(
+                        &mut monitored_device.pressed_triggers,
+                        shared_state,
+                        event_sender,
+                        trigger,
+                        is_pressed,
+                    );
                 }
                 forwarded_frame.push(*input_event);
             }
@@ -228,5 +240,83 @@ mod tests {
                 mapped_transition: Some((primary_trigger, false)),
             }
         );
+    }
+
+    #[test]
+    fn per_pointer_suppression_flags_prevent_second_pointer_from_consuming_first_pointer_hold() {
+        let primary_trigger = InputTrigger::Mouse(MouseButton::Left);
+        let intercept_spec = TriggerInterceptSpec::new(
+            primary_trigger,
+            &[InputTrigger::Key(clickforge_sdk::KeyCode::LeftShift)],
+        );
+        let shared_state = SharedPhysicalInputState::new();
+        let mut pointer_a_suppressed_held = false;
+        let mut pointer_b_suppressed_held = false;
+
+        let left_down = *KeyEvent::new(EvdevKeyCode::BTN_LEFT, KEY_STATE_PRESSED);
+        let left_up = *KeyEvent::new(EvdevKeyCode::BTN_LEFT, KEY_STATE_RELEASED);
+
+        // Pointer A presses Left Mouse while Left Shift is held -> suppressed on Pointer A.
+        shared_state.record_transition(InputTrigger::Key(clickforge_sdk::KeyCode::LeftShift), true);
+        assert_eq!(
+            classify_grabbed_event_with_self_guard(
+                left_down,
+                intercept_spec,
+                &shared_state,
+                &mut pointer_a_suppressed_held,
+                false,
+            ),
+            GrabbedEventDecision::SuppressTrigger {
+                trigger: primary_trigger,
+                is_pressed: true,
+            }
+        );
+        assert!(pointer_a_suppressed_held);
+        assert!(!pointer_b_suppressed_held);
+
+        // Left Shift is released; Pointer B clicks Left Mouse normally -> forwarded on Pointer B.
+        shared_state
+            .record_transition(InputTrigger::Key(clickforge_sdk::KeyCode::LeftShift), false);
+        assert_eq!(
+            classify_grabbed_event_with_self_guard(
+                left_down,
+                intercept_spec,
+                &shared_state,
+                &mut pointer_b_suppressed_held,
+                false,
+            ),
+            GrabbedEventDecision::ForwardEvent {
+                mapped_transition: Some((primary_trigger, true)),
+            }
+        );
+        assert_eq!(
+            classify_grabbed_event_with_self_guard(
+                left_up,
+                intercept_spec,
+                &shared_state,
+                &mut pointer_b_suppressed_held,
+                false,
+            ),
+            GrabbedEventDecision::ForwardEvent {
+                mapped_transition: Some((primary_trigger, false)),
+            }
+        );
+
+        // Pointer A's suppression flag remained intact, so releasing Pointer A still suppresses its release.
+        assert!(pointer_a_suppressed_held);
+        assert_eq!(
+            classify_grabbed_event_with_self_guard(
+                left_up,
+                intercept_spec,
+                &shared_state,
+                &mut pointer_a_suppressed_held,
+                false,
+            ),
+            GrabbedEventDecision::SuppressTrigger {
+                trigger: primary_trigger,
+                is_pressed: false,
+            }
+        );
+        assert!(!pointer_a_suppressed_held);
     }
 }

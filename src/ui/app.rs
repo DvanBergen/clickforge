@@ -1,24 +1,23 @@
+mod empty_state;
 mod self_window_guard;
 mod toasts;
+mod window_lifecycle;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clickforge_sdk::KeyCode;
-use egui::{
-    CentralPanel, CornerRadius, Event, Frame, Margin, Panel, RichText, Stroke, Ui, ViewportCommand,
-};
+use egui::{CentralPanel, Event, Panel, Ui, ViewportCommand};
 use tracing::warn;
 
 use crate::engine::CoordinatorHandle;
 use crate::linux::WindowWatcher;
 use crate::models::{
-    CompileResultSnapshot, CoordinatorCommand, CoordinatorSnapshot, CustomBlockDefinition,
-    ScriptDocument, ScriptExecutionPhase, ScriptMode, TrayUiEvent,
-    inspect_script_validation_with_custom_blocks,
+    CompileResultSnapshot, CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument,
+    ScriptExecutionPhase, ScriptMode, TrayUiEvent, inspect_script_validation_with_custom_blocks,
 };
 use crate::storage::{AppSettings, CustomBlockRepository, ScriptRepository, SettingsStore};
 use crate::tray::SystemTrayHandle;
@@ -31,29 +30,30 @@ use crate::ui::block_palette::{
     BlockDragState, PALETTE_DEFAULT_WIDTH_PX, PALETTE_MAX_WIDTH_PX, PALETTE_MIN_WIDTH_PX,
     render_block_palette,
 };
+use crate::ui::blueprints_modal::{
+    BlueprintsModalState, BlueprintsModalTab, render_blueprints_modal,
+};
 use crate::ui::custom_block_modal::{CustomBlockModalState, render_custom_block_modal};
 use crate::ui::rust_editor_panel::render_rust_editor_panel;
-use crate::ui::script_settings_bar::{KeyCaptureTarget, render_script_settings_bar};
+use crate::ui::script_settings_bar::{
+    KeyCaptureTarget, ScriptSettingsBarState, render_script_settings_bar,
+};
 use crate::ui::sidebar::{
     NewScriptModalState, SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_MAX_WIDTH_PX, SIDEBAR_MIN_WIDTH_PX,
     SidebarViewModel, render_new_script_modal, render_sidebar,
 };
 use crate::ui::target_picker_modal::{TargetPickerState, render_target_picker_modal};
 use crate::ui::telemetry_drawer::{GaussianHistogramCache, render_telemetry_drawer};
-use crate::ui::theme::{
-    BG_CANVAS, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
-    SURFACE_ELEVATED, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, build_panel_frame,
-    map_egui_key_to_sdk_key, rich_bold,
-};
+use crate::ui::theme::{BG_CANVAS, SURFACE_PANEL, build_panel_frame, map_egui_key_to_sdk_key};
 
+use empty_state::{EmptyWorkbenchAction, render_empty_workbench_center};
 use self_window_guard::evaluate_self_window_guard_from_raw_input;
-pub(crate) use toasts::{DeletedScriptUndoEntry, StatusToast};
+pub(crate) use toasts::{
+    DeletedCustomBlockUndoEntry, DeletedScriptUndoEntry, PendingRustExportConfirm, StatusToast,
+};
+pub(crate) use window_lifecycle::is_wayland_display_session;
 
-const ACTIVE_REPAINT_INTERVAL_MS: u64 = 50;
-const SELF_ACTIVE_REPAINT_INTERVAL_MS: u64 = 100;
-const IDLE_REPAINT_INTERVAL_MS: u64 = 250;
-const HIDDEN_REPAINT_INTERVAL_MS: u64 = 250;
-const WAYLAND_DISPLAY_ENV_VAR: &str = "WAYLAND_DISPLAY";
+const KEY_CAPTURE_SHORTCUT_COOLDOWN_MS: u64 = 150;
 
 /// Startup dependency bundle passed from `main.rs` into `ClickForgeWorkbenchApp`.
 pub struct WorkbenchLaunchBundle {
@@ -83,6 +83,7 @@ pub enum WorkbenchTab {
 pub struct ClickForgeWorkbenchApp {
     pub(crate) active_tab: WorkbenchTab,
     pub(crate) scripts: Vec<ScriptDocument>,
+    pub(crate) last_synced_scripts_by_id: HashMap<String, ScriptDocument>,
     pub(crate) custom_blocks: Vec<CustomBlockDefinition>,
     pub(crate) selected_script_id: Option<String>,
     pub(crate) dirty_script_ids: HashSet<String>,
@@ -92,23 +93,28 @@ pub struct ClickForgeWorkbenchApp {
     pub(crate) settings: AppSettings,
     pub(crate) coordinator: CoordinatorHandle,
     pub(crate) window_watcher: Arc<WindowWatcher>,
-    tray_handle: Option<Arc<SystemTrayHandle>>,
-    tray_event_receiver: Receiver<TrayUiEvent>,
+    pub(super) tray_handle: Option<Arc<SystemTrayHandle>>,
+    pub(super) tray_event_receiver: Receiver<TrayUiEvent>,
     shutdown_flag: Arc<AtomicBool>,
-    self_window_active_flag: Arc<AtomicBool>,
-    latest_snapshot: CoordinatorSnapshot,
+    pub(super) self_window_active_flag: Arc<AtomicBool>,
+    pub(super) latest_snapshot: CoordinatorSnapshot,
     pub(crate) active_key_capture: Option<KeyCaptureTarget>,
+    pub(crate) key_capture_cooldown_until: Option<Instant>,
     pub(crate) target_picker_state: TargetPickerState,
     pub(crate) new_script_modal_state: NewScriptModalState,
     pub(crate) custom_block_modal_state: CustomBlockModalState,
-    block_drag_state: BlockDragState,
+    pub(crate) blueprints_modal_state: BlueprintsModalState,
+    pub(crate) block_drag_state: BlockDragState,
     histogram_cache: GaussianHistogramCache,
     pub(crate) visual_history_by_script_id: HashMap<String, VisualProgramHistory>,
+    pub(crate) last_exported_rust_by_script_id: HashMap<String, String>,
+    pub(crate) pending_rust_export_confirm: Option<PendingRustExportConfirm>,
     pub(crate) status_toast: Option<StatusToast>,
     pub(crate) last_deleted_script: Option<DeletedScriptUndoEntry>,
-    is_pointer_inside_window: bool,
-    is_window_hidden_to_tray: bool,
-    should_allow_window_close: bool,
+    pub(crate) last_deleted_custom_block: Option<DeletedCustomBlockUndoEntry>,
+    pub(super) is_pointer_inside_window: bool,
+    pub(super) is_window_hidden_to_tray: bool,
+    pub(super) should_allow_window_close: bool,
     did_apply_initial_visibility: bool,
 }
 
@@ -119,11 +125,17 @@ impl ClickForgeWorkbenchApp {
             &bundle.scripts,
             bundle.settings.last_selected_script_id.as_deref(),
         );
+        let last_synced_scripts_by_id: HashMap<String, ScriptDocument> = bundle
+            .scripts
+            .iter()
+            .map(|script| (script.id.clone(), script.clone()))
+            .collect();
         let initial_snapshot = bundle.coordinator.snapshot();
 
         Self {
             active_tab: WorkbenchTab::Active,
             scripts: bundle.scripts,
+            last_synced_scripts_by_id,
             custom_blocks: bundle.custom_blocks,
             selected_script_id: initial_selected_id,
             dirty_script_ids: HashSet::new(),
@@ -139,14 +151,19 @@ impl ClickForgeWorkbenchApp {
             self_window_active_flag: bundle.self_window_active_flag,
             latest_snapshot: initial_snapshot,
             active_key_capture: None,
+            key_capture_cooldown_until: None,
             target_picker_state: TargetPickerState::default(),
             new_script_modal_state: NewScriptModalState::default(),
             custom_block_modal_state: CustomBlockModalState::default(),
+            blueprints_modal_state: BlueprintsModalState::default(),
             block_drag_state: BlockDragState::default(),
             histogram_cache: GaussianHistogramCache::default(),
             visual_history_by_script_id: HashMap::new(),
+            last_exported_rust_by_script_id: HashMap::new(),
+            pending_rust_export_confirm: None,
             status_toast: None,
             last_deleted_script: None,
+            last_deleted_custom_block: None,
             is_pointer_inside_window: false,
             is_window_hidden_to_tray: false,
             should_allow_window_close: false,
@@ -159,6 +176,19 @@ impl ClickForgeWorkbenchApp {
         self.scripts
             .iter()
             .position(|script| script.id == selected_id)
+    }
+
+    pub(crate) fn has_any_open_modal(&self) -> bool {
+        self.target_picker_state.is_open
+            || self.new_script_modal_state.is_open
+            || self.custom_block_modal_state.is_open
+            || self.blueprints_modal_state.is_open
+    }
+
+    pub(crate) fn cancel_active_key_capture(&mut self) {
+        if self.active_key_capture.take().is_some() {
+            self.coordinator.cancel_key_capture();
+        }
     }
 
     pub(crate) fn mark_script_dirty(&mut self, script_id: &str) {
@@ -183,123 +213,36 @@ impl ClickForgeWorkbenchApp {
         egui_context.send_viewport_cmd(ViewportCommand::Close);
     }
 
-    fn handle_tray_events(&mut self, egui_context: &egui::Context) {
-        while let Ok(tray_event) = self.tray_event_receiver.try_recv() {
-            match tray_event {
-                TrayUiEvent::ShowMainWindow => {
-                    self.is_window_hidden_to_tray = false;
-                    egui_context.send_viewport_cmd(ViewportCommand::Visible(true));
-                    egui_context.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                TrayUiEvent::ToggleMainWindow => {
-                    if is_wayland_display_session() {
-                        self.is_window_hidden_to_tray = false;
-                        egui_context.send_viewport_cmd(ViewportCommand::Visible(true));
-                        egui_context.send_viewport_cmd(ViewportCommand::Focus);
-                        continue;
-                    }
-                    self.is_window_hidden_to_tray = !self.is_window_hidden_to_tray;
-                    egui_context.send_viewport_cmd(ViewportCommand::Visible(
-                        !self.is_window_hidden_to_tray,
-                    ));
-                    if !self.is_window_hidden_to_tray {
-                        egui_context.send_viewport_cmd(ViewportCommand::Focus);
-                    }
-                }
-                TrayUiEvent::EmergencyStopAll => {
-                    let _ = self
-                        .coordinator
-                        .send_command(CoordinatorCommand::EmergencyStopAll {
-                            reason: "Tray Emergency Stop".to_string(),
-                        });
-                }
-                TrayUiEvent::DisableAllScripts => {
-                    self.disable_all_scripts();
-                }
-                TrayUiEvent::QuitApplication => {
-                    self.request_clean_quit(egui_context);
-                }
-            }
-        }
+    fn is_export_confirm_pending_for(&self, script_id: &str) -> bool {
+        self.pending_rust_export_confirm
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.script_id == script_id && Instant::now() < pending.expires_at
+            })
     }
 
-    fn handle_close_request(&mut self, egui_context: &egui::Context) {
-        let is_close_requested =
-            egui_context.input(|input_state| input_state.viewport().close_requested());
-        if !is_close_requested || self.should_allow_window_close {
-            return;
-        }
-        if should_intercept_close_to_tray(
-            is_wayland_display_session(),
-            self.settings.minimize_to_tray_on_close,
-            self.tray_handle.is_some(),
-        ) {
-            egui_context.send_viewport_cmd(ViewportCommand::CancelClose);
-            egui_context.send_viewport_cmd(ViewportCommand::Visible(false));
-            self.is_window_hidden_to_tray = true;
-        }
-    }
-
-    fn refresh_self_window_active_guard(&mut self, egui_context: &egui::Context) {
-        let (is_minimized_or_occluded, has_keyboard_focus) = egui_context.input(|input_state| {
-            let viewport_info = input_state.viewport();
-            (
-                viewport_info.minimized == Some(true) || viewport_info.occluded == Some(true),
-                viewport_info.focused == Some(true),
-            )
-        });
-        if self.is_window_hidden_to_tray || is_minimized_or_occluded {
-            self.is_pointer_inside_window = false;
-            self.self_window_active_flag.store(false, Ordering::Release);
-            return;
-        }
-        let is_self_active = self.is_pointer_inside_window || has_keyboard_focus;
-        self.self_window_active_flag
-            .store(is_self_active, Ordering::Release);
-    }
-
-    fn schedule_repaint_pacing(&self, egui_context: &egui::Context) {
-        let has_active_execution = self.latest_snapshot.script_statuses.iter().any(|status| {
-            matches!(
-                status.phase,
-                ScriptExecutionPhase::Running | ScriptExecutionPhase::Compiling
-            )
-        });
-        let repaint_interval_ms = if self.is_window_hidden_to_tray {
-            HIDDEN_REPAINT_INTERVAL_MS
-        } else if has_active_execution
-            || self.active_key_capture.is_some()
-            || self.block_drag_state.active_drag.is_some()
-        {
-            ACTIVE_REPAINT_INTERVAL_MS
-        } else if self.self_window_active_flag.load(Ordering::Acquire) {
-            SELF_ACTIVE_REPAINT_INTERVAL_MS
-        } else {
-            IDLE_REPAINT_INTERVAL_MS
-        };
-        egui_context.request_repaint_after(Duration::from_millis(repaint_interval_ms));
-    }
-
-    fn process_active_key_capture(&mut self, egui_context: &egui::Context) {
+    fn process_active_key_capture(&mut self, egui_context: &egui::Context) -> bool {
         let Some(capture_target) = self.active_key_capture else {
-            return;
+            return false;
         };
         let captured_from_evdev = self.coordinator.take_captured_key_code();
         let captured_from_egui = detect_egui_key_press(egui_context);
         let Some(captured_key) = captured_from_evdev.or(captured_from_egui) else {
-            return;
+            return false;
         };
 
         self.active_key_capture = None;
         self.coordinator.cancel_key_capture();
+        self.key_capture_cooldown_until =
+            Some(Instant::now() + Duration::from_millis(KEY_CAPTURE_SHORTCUT_COOLDOWN_MS));
 
         if captured_key == KeyCode::Escape {
             self.show_toast("Key capture cancelled.", false);
-            return;
+            return true;
         }
 
         let Some(active_index) = self.active_script_index() else {
-            return;
+            return true;
         };
         let script = &mut self.scripts[active_index];
         let script_id = script.id.clone();
@@ -316,8 +259,9 @@ impl ClickForgeWorkbenchApp {
                 format!("Arm Toggle bound to {}.", captured_key.display_label())
             }
         };
-        self.mark_script_dirty(&script_id);
+        self.sync_dirty_flag_against_last_synced(&script_id);
         self.show_toast(toast_message, false);
+        true
     }
 
     fn latest_compile_result_for_script(&self, script_id: &str) -> Option<CompileResultSnapshot> {
@@ -338,6 +282,7 @@ impl ClickForgeWorkbenchApp {
             .show(ui, |ui| {
                 let dashboard_view = ActiveDashboardViewModel {
                     scripts: &self.scripts,
+                    last_synced_scripts_by_id: &self.last_synced_scripts_by_id,
                     custom_blocks: &self.custom_blocks,
                     selected_script_id: self.selected_script_id.as_deref(),
                     dirty_script_ids: &self.dirty_script_ids,
@@ -351,23 +296,34 @@ impl ClickForgeWorkbenchApp {
     fn render_editor_workspace(&mut self, ui: &mut Ui, egui_context: &egui::Context) {
         let mut settings_bar_actions = Vec::new();
         let active_index = self.active_script_index();
-        let is_active_dirty = self
-            .selected_script_id
-            .as_ref()
+        let active_script_id = active_index.map(|index| self.scripts[index].id.clone());
+        let is_active_dirty = active_script_id
+            .as_deref()
             .is_some_and(|script_id| self.dirty_script_ids.contains(script_id));
+        let is_export_confirm_pending = active_script_id
+            .as_deref()
+            .is_some_and(|script_id| self.is_export_confirm_pending_for(script_id));
+        let last_synced_script = active_script_id
+            .as_deref()
+            .and_then(|script_id| self.last_synced_scripts_by_id.get(script_id));
 
         Panel::top("script_settings_top_bar")
             .resizable(false)
             .frame(build_panel_frame(SURFACE_PANEL, 14, 10))
             .show(ui, |ui| {
                 let active_script_mut = active_index.map(|index| &mut self.scripts[index]);
+                let bar_state = ScriptSettingsBarState {
+                    custom_blocks: &self.custom_blocks,
+                    last_synced_script,
+                    is_dirty: is_active_dirty,
+                    is_export_confirm_pending,
+                    active_key_capture: self.active_key_capture,
+                    snapshot: &self.latest_snapshot,
+                };
                 render_script_settings_bar(
                     ui,
                     active_script_mut,
-                    &self.custom_blocks,
-                    is_active_dirty,
-                    self.active_key_capture,
-                    &self.latest_snapshot,
+                    &bar_state,
                     &mut settings_bar_actions,
                 );
             });
@@ -397,6 +353,7 @@ impl ClickForgeWorkbenchApp {
 
         let mut canvas_actions = Vec::new();
         let mut rust_editor_actions = Vec::new();
+        let mut empty_center_action = None;
         let active_compile_result = active_index_after_chrome
             .and_then(|index| self.latest_compile_result_for_script(&self.scripts[index].id));
         let pre_canvas_snapshot = active_index_after_chrome.and_then(|index| {
@@ -412,7 +369,7 @@ impl ClickForgeWorkbenchApp {
             .frame(build_panel_frame(BG_CANVAS, 12, 10))
             .show(ui, |ui| {
                 let Some(script_index) = active_index_after_chrome else {
-                    render_empty_workbench_center(ui);
+                    empty_center_action = render_empty_workbench_center(ui);
                     return;
                 };
                 let script_id = self.scripts[script_index].id.clone();
@@ -447,6 +404,14 @@ impl ClickForgeWorkbenchApp {
                 }
             });
 
+        match empty_center_action {
+            Some(EmptyWorkbenchAction::OpenNewScriptModal) => self.open_new_script_modal(),
+            Some(EmptyWorkbenchAction::OpenBlueprintsModal) => {
+                self.open_blueprints_modal(BlueprintsModalTab::VisualBlueprints);
+            }
+            None => {}
+        }
+
         let did_canvas_mutate = canvas_actions
             .iter()
             .any(|action| matches!(action, BlockCanvasAction::MarkDirty));
@@ -456,7 +421,8 @@ impl ClickForgeWorkbenchApp {
             && self.scripts[active_script_index].id == script_id
             && self.scripts[active_script_index].visual_program != before_program
         {
-            let is_pointer_down = egui_context.input(|input| input.pointer.any_down());
+            let is_continuous_edit = egui_context.input(|input| input.pointer.any_down())
+                || egui_context.egui_wants_keyboard_input();
             let current_block_count = self.scripts[active_script_index]
                 .visual_program
                 .total_block_count();
@@ -464,12 +430,62 @@ impl ClickForgeWorkbenchApp {
                 &script_id,
                 before_program,
                 current_block_count,
-                is_pointer_down,
+                is_continuous_edit,
             );
         }
 
         self.apply_canvas_actions(canvas_actions);
         self.apply_rust_editor_actions(rust_editor_actions);
+    }
+
+    fn render_modals(&mut self, egui_context: &egui::Context) {
+        let mut picker_actions = Vec::new();
+        let (open_windows, running_processes) = if self.target_picker_state.is_open {
+            (
+                self.window_watcher.snapshot_open_windows(),
+                self.window_watcher.snapshot_running_processes(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        render_target_picker_modal(
+            egui_context,
+            &mut self.target_picker_state,
+            &open_windows,
+            &running_processes,
+            &mut picker_actions,
+        );
+        self.apply_target_picker_actions(picker_actions);
+
+        let mut modal_sidebar_actions = Vec::new();
+        render_new_script_modal(
+            egui_context,
+            &mut self.new_script_modal_state,
+            &mut modal_sidebar_actions,
+        );
+        self.apply_sidebar_actions(egui_context, modal_sidebar_actions);
+
+        let mut custom_block_modal_actions = Vec::new();
+        render_custom_block_modal(
+            egui_context,
+            &mut self.custom_block_modal_state,
+            &self.custom_blocks,
+            &mut custom_block_modal_actions,
+        );
+        self.apply_custom_block_modal_actions(custom_block_modal_actions);
+
+        let mut blueprints_actions = Vec::new();
+        let active_script_mode = self
+            .active_script_index()
+            .map(|index| self.scripts[index].mode);
+        render_blueprints_modal(
+            egui_context,
+            &mut self.blueprints_modal_state,
+            active_script_mode,
+            self.custom_blocks.len(),
+            &mut blueprints_actions,
+        );
+        self.apply_blueprints_modal_actions(egui_context, blueprints_actions);
     }
 }
 
@@ -513,8 +529,8 @@ impl eframe::App for ClickForgeWorkbenchApp {
         self.is_pointer_inside_window =
             egui_context.input(|input_state| input_state.pointer.has_pointer());
         self.refresh_self_window_active_guard(&egui_context);
-        self.process_active_key_capture(&egui_context);
-        self.process_keyboard_shortcuts(&egui_context);
+        let did_consume_key_capture = self.process_active_key_capture(&egui_context);
+        self.process_keyboard_shortcuts(&egui_context, did_consume_key_capture);
 
         let mut sidebar_actions = Vec::new();
         Panel::left("scripts_sidebar_panel")
@@ -527,6 +543,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
                 let sidebar_view = SidebarViewModel {
                     active_tab: self.active_tab,
                     scripts: &self.scripts,
+                    last_synced_scripts_by_id: &self.last_synced_scripts_by_id,
                     custom_blocks: &self.custom_blocks,
                     selected_script_id: self.selected_script_id.as_deref(),
                     dirty_script_ids: &self.dirty_script_ids,
@@ -560,6 +577,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
                     &mut self.settings.show_telemetry_drawer,
                     self.settings.telemetry_drawer_height_px,
                     active_script_ref,
+                    &self.custom_blocks,
                     &self.latest_snapshot,
                     &mut self.histogram_cache,
                 );
@@ -574,41 +592,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
             WorkbenchTab::Editor => self.render_editor_workspace(ui, &egui_context),
         }
 
-        let mut picker_actions = Vec::new();
-        let (open_windows, running_processes) = if self.target_picker_state.is_open {
-            (
-                self.window_watcher.snapshot_open_windows(),
-                self.window_watcher.snapshot_running_processes(),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        render_target_picker_modal(
-            &egui_context,
-            &mut self.target_picker_state,
-            &open_windows,
-            &running_processes,
-            &mut picker_actions,
-        );
-        self.apply_target_picker_actions(picker_actions);
-
-        let mut modal_sidebar_actions = Vec::new();
-        render_new_script_modal(
-            &egui_context,
-            &mut self.new_script_modal_state,
-            &mut modal_sidebar_actions,
-        );
-        self.apply_sidebar_actions(&egui_context, modal_sidebar_actions);
-
-        let mut custom_block_modal_actions = Vec::new();
-        render_custom_block_modal(
-            &egui_context,
-            &mut self.custom_block_modal_state,
-            &self.custom_blocks,
-            &mut custom_block_modal_actions,
-        );
-        self.apply_custom_block_modal_actions(custom_block_modal_actions);
-
+        self.render_modals(&egui_context);
         self.render_toasts(&egui_context, rendered_drawer_height_px);
     }
 
@@ -660,63 +644,4 @@ fn detect_egui_key_press(egui_context: &egui::Context) -> Option<KeyCode> {
         }
         None
     })
-}
-
-fn render_empty_workbench_center(ui: &mut Ui) {
-    ui.centered_and_justified(|ui| {
-        Frame::NONE
-            .fill(SURFACE_ELEVATED)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-            .inner_margin(Margin::same(28))
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(rich_bold(
-                        "No Script Selected",
-                        FONT_SIZE_HEADING_PX,
-                        TEXT_PRIMARY,
-                    ));
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(
-                            "Select an existing script or click + New Script in the left rail.",
-                        )
-                        .size(FONT_SIZE_BODY_PX)
-                        .color(TEXT_MUTED),
-                    );
-                });
-            });
-    });
-}
-
-/// Returns `true` when the active session runs on a Wayland display server.
-pub(crate) fn is_wayland_display_session() -> bool {
-    std::env::var_os(WAYLAND_DISPLAY_ENV_VAR).is_some_and(|display_name| !display_name.is_empty())
-}
-
-fn should_intercept_close_to_tray(
-    is_wayland_session: bool,
-    minimize_to_tray_on_close: bool,
-    has_system_tray: bool,
-) -> bool {
-    !is_wayland_session && minimize_to_tray_on_close && has_system_tray
-}
-
-#[cfg(test)]
-mod tests {
-    use super::should_intercept_close_to_tray;
-
-    #[test]
-    fn wayland_never_intercepts_window_close_even_when_minimize_setting_is_true() {
-        assert!(!should_intercept_close_to_tray(true, true, true));
-        assert!(!should_intercept_close_to_tray(true, false, true));
-        assert!(!should_intercept_close_to_tray(true, true, false));
-    }
-
-    #[test]
-    fn x11_intercepts_window_close_only_when_tray_and_setting_are_enabled() {
-        assert!(should_intercept_close_to_tray(false, true, true));
-        assert!(!should_intercept_close_to_tray(false, false, true));
-        assert!(!should_intercept_close_to_tray(false, true, false));
-    }
 }

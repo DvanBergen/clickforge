@@ -1,3 +1,5 @@
+mod trigger_loops;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,6 +8,10 @@ use std::time::{Duration, Instant};
 use clickforge_sdk::{InputTrigger, MouseButton};
 use rand::RngExt;
 
+use crate::engine::block_interpreter::trigger_loops::{
+    ToggleEdgeMonitor, enforce_min_loop_yield, run_loop_while_active, run_on_input_pressed,
+    run_on_input_toggle, run_while_input_held,
+};
 use crate::engine::timing::{
     INTERRUPT_POLL_SLICE_MS, perform_key_tap_on_sink, perform_mouse_click_on_sink,
     perform_type_text_on_sink, sample_clamped_gaussian_delay_ms, sample_uniform_delay_ms,
@@ -75,6 +81,7 @@ enum BlockControlFlow {
     Continue,
     BreakLoop,
     StopScript,
+    ToggleDeactivated,
     Aborted,
 }
 
@@ -98,11 +105,43 @@ struct InterpreterState<'run> {
     last_active_block_id: Option<BlockId>,
     custom_call_depth: usize,
     active_custom_block_stack: Vec<&'run str>,
+    toggle_monitor: Option<ToggleEdgeMonitor<'run>>,
 }
 
 impl<'run> InterpreterState<'run> {
     fn is_aborted(&self) -> bool {
         self.abort_flag.load(Ordering::Acquire)
+    }
+
+    fn should_interrupt_body(&self) -> bool {
+        if self.is_aborted() {
+            return true;
+        }
+        self.toggle_monitor
+            .as_ref()
+            .is_some_and(ToggleEdgeMonitor::poll_toggle_off)
+    }
+
+    fn interruption_flow(&self) -> BlockControlFlow {
+        if self.is_aborted() {
+            return BlockControlFlow::Aborted;
+        }
+        if self
+            .toggle_monitor
+            .as_ref()
+            .is_some_and(ToggleEdgeMonitor::is_toggle_off_latched)
+        {
+            return BlockControlFlow::ToggleDeactivated;
+        }
+        BlockControlFlow::Aborted
+    }
+
+    fn flow_from_completed(&self, did_complete: bool) -> BlockControlFlow {
+        if did_complete {
+            BlockControlFlow::Continue
+        } else {
+            self.interruption_flow()
+        }
     }
 
     fn set_active_block(&mut self, block_id: Option<BlockId>) {
@@ -118,8 +157,8 @@ impl<'run> InterpreterState<'run> {
         statements: &[StatementBlock],
     ) -> Result<BlockControlFlow, String> {
         for block in statements {
-            if self.is_aborted() {
-                return Ok(BlockControlFlow::Aborted);
+            if self.should_interrupt_body() {
+                return Ok(self.interruption_flow());
             }
             if self.custom_call_depth == 0 {
                 self.set_active_block(Some(block.id));
@@ -213,19 +252,21 @@ impl<'run> InterpreterState<'run> {
         condition: &ConditionExpr,
         body_blocks: &[StatementBlock],
     ) -> Result<BlockControlFlow, String> {
-        while !self.is_aborted() && self.evaluate_condition(condition) {
+        while !self.should_interrupt_body() && self.evaluate_condition(condition) {
             let iteration_started_at = Instant::now();
             let flow_signal = self.run_statement_slice(body_blocks)?;
             match flow_signal {
                 BlockControlFlow::Continue => enforce_min_loop_yield(iteration_started_at),
                 BlockControlFlow::BreakLoop => return Ok(BlockControlFlow::Continue),
-                BlockControlFlow::StopScript | BlockControlFlow::Aborted => {
+                BlockControlFlow::StopScript
+                | BlockControlFlow::ToggleDeactivated
+                | BlockControlFlow::Aborted => {
                     return Ok(flow_signal);
                 }
             }
         }
-        if self.is_aborted() {
-            return Ok(BlockControlFlow::Aborted);
+        if self.should_interrupt_body() {
+            return Ok(self.interruption_flow());
         }
         Ok(BlockControlFlow::Continue)
     }
@@ -236,15 +277,17 @@ impl<'run> InterpreterState<'run> {
         body_blocks: &[StatementBlock],
     ) -> Result<BlockControlFlow, String> {
         for _iteration_index in 0..repeat_count {
-            if self.is_aborted() {
-                return Ok(BlockControlFlow::Aborted);
+            if self.should_interrupt_body() {
+                return Ok(self.interruption_flow());
             }
             let iteration_started_at = Instant::now();
             let flow_signal = self.run_statement_slice(body_blocks)?;
             match flow_signal {
                 BlockControlFlow::Continue => enforce_min_loop_yield(iteration_started_at),
                 BlockControlFlow::BreakLoop => return Ok(BlockControlFlow::Continue),
-                BlockControlFlow::StopScript | BlockControlFlow::Aborted => {
+                BlockControlFlow::StopScript
+                | BlockControlFlow::ToggleDeactivated
+                | BlockControlFlow::Aborted => {
                     return Ok(flow_signal);
                 }
             }
@@ -257,8 +300,8 @@ impl<'run> InterpreterState<'run> {
         mouse_button: MouseButton,
         watch_input: InputTrigger,
     ) -> Result<BlockControlFlow, String> {
-        if self.is_aborted() {
-            return Ok(BlockControlFlow::Aborted);
+        if self.should_interrupt_body() {
+            return Ok(self.interruption_flow());
         }
         if !is_input_currently_pressed(self.physical_input.as_ref(), watch_input) {
             return Ok(BlockControlFlow::Continue);
@@ -268,7 +311,7 @@ impl<'run> InterpreterState<'run> {
             .map_err(|input_error| input_error.to_string())?;
         self.hooks.report_action_executed();
 
-        while !self.abort_flag.load(Ordering::Acquire)
+        while !self.should_interrupt_body()
             && is_input_currently_pressed(self.physical_input.as_ref(), watch_input)
         {
             std::thread::sleep(Duration::from_millis(INTERRUPT_POLL_SLICE_MS));
@@ -280,8 +323,8 @@ impl<'run> InterpreterState<'run> {
             .map_err(|input_error| input_error.to_string());
         release_result?;
 
-        if self.is_aborted() {
-            return Ok(BlockControlFlow::Aborted);
+        if self.should_interrupt_body() {
+            return Ok(self.interruption_flow());
         }
         Ok(BlockControlFlow::Continue)
     }
@@ -321,7 +364,11 @@ impl<'run> InterpreterState<'run> {
 
     fn execute_input_action(&mut self, kind: &StatementKind) -> Result<BlockControlFlow, String> {
         let abort_flag = self.abort_flag;
-        let check_abort = || abort_flag.load(Ordering::SeqCst);
+        let toggle_monitor = self.toggle_monitor.as_ref();
+        let check_interrupt = || {
+            abort_flag.load(Ordering::SeqCst)
+                || toggle_monitor.is_some_and(ToggleEdgeMonitor::poll_toggle_off)
+        };
 
         match kind {
             StatementKind::MouseClick {
@@ -332,10 +379,10 @@ impl<'run> InterpreterState<'run> {
                     self.input_sink.as_ref(),
                     *mouse_button,
                     *hold_duration_ms,
-                    &check_abort,
+                    &check_interrupt,
                 )?;
                 self.hooks.report_action_executed();
-                Ok(flow_from_completed(completed))
+                Ok(self.flow_from_completed(completed))
             }
             StatementKind::MouseDown { mouse_button } => {
                 self.input_sink
@@ -376,10 +423,10 @@ impl<'run> InterpreterState<'run> {
                     self.input_sink.as_ref(),
                     *key_code,
                     *hold_duration_ms,
-                    &check_abort,
+                    &check_interrupt,
                 )?;
                 self.hooks.report_action_executed();
-                Ok(flow_from_completed(completed))
+                Ok(self.flow_from_completed(completed))
             }
             StatementKind::KeyDown { key_code } => {
                 self.input_sink
@@ -407,7 +454,7 @@ impl<'run> InterpreterState<'run> {
                     text,
                     *keystroke_delay_ms,
                     *jitter_ms,
-                    &check_abort,
+                    &check_interrupt,
                     &mut |delay_ms| sampled_delays_ms.push(delay_ms),
                     &mut || action_count = action_count.saturating_add(1),
                 )?;
@@ -417,7 +464,7 @@ impl<'run> InterpreterState<'run> {
                 for _action_index in 0..action_count {
                     self.hooks.report_action_executed();
                 }
-                Ok(flow_from_completed(completed))
+                Ok(self.flow_from_completed(completed))
             }
             _ => Ok(BlockControlFlow::Continue),
         }
@@ -450,8 +497,12 @@ impl<'run> InterpreterState<'run> {
         };
         self.hooks.report_delay_sampled_ms(delay_ms);
         let abort_flag = self.abort_flag;
-        let completed = wait_interruptible_ms(delay_ms, &|| abort_flag.load(Ordering::SeqCst));
-        Ok(flow_from_completed(completed))
+        let toggle_monitor = self.toggle_monitor.as_ref();
+        let completed = wait_interruptible_ms(delay_ms, &|| {
+            abort_flag.load(Ordering::SeqCst)
+                || toggle_monitor.is_some_and(ToggleEdgeMonitor::poll_toggle_off)
+        });
+        Ok(self.flow_from_completed(completed))
     }
 
     fn execute_set_variable(
@@ -596,6 +647,7 @@ pub fn execute_visual_program_with_request(
         last_active_block_id: None,
         custom_call_depth: 0,
         active_custom_block_stack: Vec::with_capacity(MAX_CUSTOM_BLOCK_CALL_DEPTH),
+        toggle_monitor: None,
     };
 
     let outcome = match &program.trigger {
@@ -637,153 +689,6 @@ fn is_input_currently_pressed(
     watch_input: InputTrigger,
 ) -> bool {
     physical_input.is_trigger_pressed(watch_input)
-}
-
-fn are_all_inputs_pressed(
-    physical_input: &dyn PhysicalInputReader,
-    trigger_input: InputTrigger,
-    additional_held_inputs: &[InputTrigger],
-) -> bool {
-    if !physical_input.is_trigger_pressed(trigger_input) {
-        return false;
-    }
-    additional_held_inputs
-        .iter()
-        .all(|required_input| physical_input.is_trigger_pressed(*required_input))
-}
-
-fn run_while_input_held(
-    state: &mut InterpreterState<'_>,
-    trigger_input: InputTrigger,
-    additional_held_inputs: &[InputTrigger],
-    statements: &[StatementBlock],
-) -> Result<ProgramStopReason, String> {
-    while !state.is_aborted() {
-        if !are_all_inputs_pressed(
-            state.physical_input.as_ref(),
-            trigger_input,
-            additional_held_inputs,
-        ) {
-            state.set_active_block(None);
-            state.wait_idle_slice();
-            continue;
-        }
-        let iteration_started_at = Instant::now();
-        match state.run_statement_slice(statements)? {
-            BlockControlFlow::Continue => enforce_min_loop_yield(iteration_started_at),
-            BlockControlFlow::BreakLoop => {
-                state.set_active_block(None);
-                state.wait_idle_slice();
-            }
-            BlockControlFlow::StopScript => return Ok(ProgramStopReason::StoppedByBlock),
-            BlockControlFlow::Aborted => return Ok(ProgramStopReason::Aborted),
-        }
-    }
-    Ok(ProgramStopReason::Aborted)
-}
-
-fn run_on_input_toggle(
-    state: &mut InterpreterState<'_>,
-    trigger_input: InputTrigger,
-    additional_held_inputs: &[InputTrigger],
-    statements: &[StatementBlock],
-) -> Result<ProgramStopReason, String> {
-    let mut is_toggle_active = false;
-    let mut was_trigger_pressed = false;
-
-    while !state.is_aborted() {
-        let is_trigger_pressed = are_all_inputs_pressed(
-            state.physical_input.as_ref(),
-            trigger_input,
-            additional_held_inputs,
-        );
-        if is_trigger_pressed && !was_trigger_pressed {
-            is_toggle_active = !is_toggle_active;
-        }
-        was_trigger_pressed = is_trigger_pressed;
-
-        if !is_toggle_active {
-            state.set_active_block(None);
-            state.wait_idle_slice();
-            continue;
-        }
-        let iteration_started_at = Instant::now();
-        match state.run_statement_slice(statements)? {
-            BlockControlFlow::Continue => enforce_min_loop_yield(iteration_started_at),
-            BlockControlFlow::BreakLoop => {
-                is_toggle_active = false;
-                state.set_active_block(None);
-            }
-            BlockControlFlow::StopScript => return Ok(ProgramStopReason::StoppedByBlock),
-            BlockControlFlow::Aborted => return Ok(ProgramStopReason::Aborted),
-        }
-    }
-    Ok(ProgramStopReason::Aborted)
-}
-
-fn run_on_input_pressed(
-    state: &mut InterpreterState<'_>,
-    trigger_input: InputTrigger,
-    additional_held_inputs: &[InputTrigger],
-    statements: &[StatementBlock],
-) -> Result<ProgramStopReason, String> {
-    let mut was_trigger_pressed = false;
-
-    while !state.is_aborted() {
-        let is_trigger_pressed = are_all_inputs_pressed(
-            state.physical_input.as_ref(),
-            trigger_input,
-            additional_held_inputs,
-        );
-        if !is_trigger_pressed || was_trigger_pressed {
-            was_trigger_pressed = is_trigger_pressed;
-            state.set_active_block(None);
-            state.wait_idle_slice();
-            continue;
-        }
-        was_trigger_pressed = true;
-        match state.run_statement_slice(statements)? {
-            BlockControlFlow::Continue | BlockControlFlow::BreakLoop => {
-                state.set_active_block(None);
-            }
-            BlockControlFlow::StopScript => return Ok(ProgramStopReason::StoppedByBlock),
-            BlockControlFlow::Aborted => return Ok(ProgramStopReason::Aborted),
-        }
-    }
-    Ok(ProgramStopReason::Aborted)
-}
-
-fn run_loop_while_active(
-    state: &mut InterpreterState<'_>,
-    statements: &[StatementBlock],
-) -> Result<ProgramStopReason, String> {
-    while !state.is_aborted() {
-        let iteration_started_at = Instant::now();
-        match state.run_statement_slice(statements)? {
-            BlockControlFlow::Continue => enforce_min_loop_yield(iteration_started_at),
-            BlockControlFlow::BreakLoop | BlockControlFlow::StopScript => {
-                return Ok(ProgramStopReason::StoppedByBlock);
-            }
-            BlockControlFlow::Aborted => return Ok(ProgramStopReason::Aborted),
-        }
-    }
-    Ok(ProgramStopReason::Aborted)
-}
-
-fn flow_from_completed(did_complete: bool) -> BlockControlFlow {
-    if did_complete {
-        BlockControlFlow::Continue
-    } else {
-        BlockControlFlow::Aborted
-    }
-}
-
-fn enforce_min_loop_yield(iteration_started_at: Instant) {
-    let minimum_duration = Duration::from_micros(MIN_LOOP_YIELD_MICROS);
-    let elapsed_duration = iteration_started_at.elapsed();
-    if elapsed_duration < minimum_duration {
-        std::thread::sleep(minimum_duration.saturating_sub(elapsed_duration));
-    }
 }
 
 #[cfg(test)]

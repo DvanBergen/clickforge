@@ -198,10 +198,17 @@ pub(crate) fn perform_type_text_on_sink(
     on_delay_sampled_ms: &mut dyn FnMut(u64),
     on_action_executed: &mut dyn FnMut(),
 ) -> Result<bool, String> {
+    let mut previous_was_carriage_return = false;
     for character in text.chars() {
         if should_abort() {
             return Ok(false);
         }
+        if character == '\n' && previous_was_carriage_return {
+            previous_was_carriage_return = false;
+            continue;
+        }
+        previous_was_carriage_return = character == '\r';
+
         let Some((key_code, requires_shift)) = KeyCode::ascii_char_to_key(character) else {
             continue;
         };
@@ -342,5 +349,82 @@ mod tests {
         let middle_sum = bucket_counts[4].saturating_add(bucket_counts[5]);
         let edge_sum = bucket_counts[0].saturating_add(bucket_counts[9]);
         assert!(middle_sum > edge_sum);
+    }
+
+    #[test]
+    fn type_text_emits_single_enter_for_crlf_pairs() -> Result<(), String> {
+        use std::sync::Mutex;
+
+        use crate::models::InputError;
+
+        #[derive(Default)]
+        struct KeyDownRecorder {
+            pressed_keys: Mutex<Vec<KeyCode>>,
+        }
+
+        impl InputSink for KeyDownRecorder {
+            fn mouse_down(&self, _mouse_button: MouseButton) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn mouse_up(&self, _mouse_button: MouseButton) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn mouse_move_relative(
+                &self,
+                _delta_x_px: i32,
+                _delta_y_px: i32,
+            ) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn mouse_scroll(&self, _vertical_steps: i32) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn key_down(&self, key_code: KeyCode) -> Result<(), InputError> {
+                if let Ok(mut guard) = self.pressed_keys.lock() {
+                    guard.push(key_code);
+                }
+                Ok(())
+            }
+            fn key_up(&self, _key_code: KeyCode) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn release_all_pressed(&self) -> Result<(), InputError> {
+                Ok(())
+            }
+        }
+
+        let recorder = KeyDownRecorder::default();
+        let mut action_count: usize = 0;
+        let completed = perform_type_text_on_sink(
+            &recorder,
+            "a\r\nb\r\r\nc\n\nd",
+            0,
+            0,
+            &|| false,
+            &mut |_| {},
+            &mut || action_count = action_count.saturating_add(1),
+        )?;
+        assert!(completed);
+        let pressed_keys = recorder
+            .pressed_keys
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            pressed_keys,
+            vec![
+                KeyCode::A,
+                KeyCode::Enter,
+                KeyCode::B,
+                KeyCode::Enter,
+                KeyCode::Enter,
+                KeyCode::C,
+                KeyCode::Enter,
+                KeyCode::Enter,
+                KeyCode::D,
+            ]
+        );
+        assert_eq!(action_count, 9);
+        Ok(())
     }
 }

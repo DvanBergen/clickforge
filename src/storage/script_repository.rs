@@ -1,6 +1,9 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use tracing::warn;
 
 use crate::models::{CustomBlockDefinition, ScriptDocument, validate_script_with_custom_blocks};
 use crate::storage::{
@@ -92,7 +95,10 @@ impl ScriptRepository {
         read_json_bounded(&script_path, MAX_SCRIPT_FILE_BYTES)
     }
 
-    /// Loads all persisted script documents sorted deterministically by name and identifier.
+    /// Loads all valid persisted script documents sorted deterministically by name and identifier.
+    ///
+    /// Corrupt, oversized, invalid-ID, or duplicate-ID `.json` files are logged and skipped so one
+    /// bad file never hides healthy scripts.
     pub fn load_all_scripts(&self) -> Result<Vec<ScriptDocument>, StorageError> {
         let scripts_directory = self.scripts_directory();
         if !scripts_directory.exists() {
@@ -105,18 +111,54 @@ impl ScriptRepository {
                 source,
             })?;
 
-        let mut loaded_scripts = Vec::new();
+        let mut candidate_paths = Vec::new();
         for entry_result in directory_entries {
-            let directory_entry = entry_result.map_err(|source| StorageError::IoFailed {
-                path: scripts_directory.clone(),
-                source,
-            })?;
-            let entry_path = directory_entry.path();
-            if !is_script_json_file(&entry_path) {
+            match entry_result {
+                Ok(directory_entry) => {
+                    let entry_path = directory_entry.path();
+                    if is_script_json_file(&entry_path) {
+                        candidate_paths.push(entry_path);
+                    }
+                }
+                Err(entry_error) => {
+                    warn!(
+                        "Skipping unreadable directory entry in '{}': {entry_error}",
+                        scripts_directory.display()
+                    );
+                }
+            }
+        }
+        candidate_paths.sort();
+
+        let mut loaded_scripts = Vec::new();
+        let mut seen_ids = HashSet::with_capacity(candidate_paths.len());
+        for entry_path in candidate_paths {
+            let script_document: ScriptDocument =
+                match read_json_bounded(&entry_path, MAX_SCRIPT_FILE_BYTES) {
+                    Ok(document) => document,
+                    Err(read_error) => {
+                        warn!(
+                            "Skipping corrupt or oversized script file '{}': {read_error}",
+                            entry_path.display()
+                        );
+                        continue;
+                    }
+                };
+            if let Err(id_error) = validate_script_id(&script_document.id) {
+                warn!(
+                    "Skipping script file '{}' with invalid identifier: {id_error}",
+                    entry_path.display()
+                );
                 continue;
             }
-            let script_document: ScriptDocument =
-                read_json_bounded(&entry_path, MAX_SCRIPT_FILE_BYTES)?;
+            if !seen_ids.insert(script_document.id.clone()) {
+                warn!(
+                    "Skipping duplicate script identifier '{}' from '{}'",
+                    script_document.id,
+                    entry_path.display()
+                );
+                continue;
+            }
             loaded_scripts.push(script_document);
         }
 
@@ -356,6 +398,50 @@ mod tests {
         let seeded = repository.load_or_seed_default_scripts()?;
         assert_eq!(seeded.len(), 1);
         assert_eq!(seeded[0].name, "Building Upgrade Rapid Clicker");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn load_all_scripts_skips_corrupt_oversized_invalid_id_and_duplicate_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = create_ephemeral_test_dir("resilient-load")?;
+        let repository = ScriptRepository::new_with_base_dir(temp_dir.clone())?;
+
+        let healthy_script = ScriptDocument::new_building_upgrade_template();
+        repository.save_script(&healthy_script)?;
+
+        // Write a corrupt JSON file.
+        fs::write(
+            repository.scripts_directory().join("aaa-corrupt.json"),
+            b"{not valid json",
+        )?;
+
+        // Write an oversized file exceeding MAX_SCRIPT_FILE_BYTES.
+        let oversized_bytes = vec![b' '; (MAX_SCRIPT_FILE_BYTES as usize) + 64];
+        fs::write(
+            repository.scripts_directory().join("bbb-oversized.json"),
+            oversized_bytes,
+        )?;
+
+        // Write a valid JSON document carrying a path-traversal script ID.
+        let mut invalid_id_script = ScriptDocument::new_building_upgrade_template();
+        invalid_id_script.id = "../escape".to_string();
+        fs::write(
+            repository.scripts_directory().join("ccc-invalid-id.json"),
+            serde_json::to_vec(&invalid_id_script)?,
+        )?;
+
+        // Write a duplicate file with the same ID as healthy_script.
+        fs::write(
+            repository.scripts_directory().join("zzz-duplicate.json"),
+            serde_json::to_vec(&healthy_script)?,
+        )?;
+
+        let loaded = repository.load_all_scripts()?;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, healthy_script.id);
 
         let _ = fs::remove_dir_all(&temp_dir);
         Ok(())

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
 
 use ksni::blocking::{Handle as KsniBlockingHandle, TrayMethods};
@@ -6,6 +7,9 @@ use ksni::{Category, Icon, MenuItem, OfflineReason, Status, ToolTip, Tray};
 use tracing::{debug, warn};
 
 use crate::models::runtime_contracts::{ScriptExecutionPhase, TrayRuntimeState, TrayUiEvent};
+
+/// Optional immediate callback invoked on the tray thread before queuing a `TrayUiEvent`.
+pub type TrayEventCallback = Arc<dyn Fn(TrayUiEvent) + Send + Sync>;
 
 const TRAY_ITEM_ID: &str = "clickforge";
 const TRAY_TITLE: &str = "ClickForge";
@@ -27,17 +31,25 @@ const COLOR_TRANSPARENT: [u8; 4] = [0x00, 0x00, 0x00, 0x00];
 pub struct ClickForgeTrayService {
     runtime_state: TrayRuntimeState,
     tray_event_sender: SyncSender<TrayUiEvent>,
+    on_event_callback: Option<TrayEventCallback>,
 }
 
 impl ClickForgeTrayService {
-    fn new(tray_event_sender: SyncSender<TrayUiEvent>) -> Self {
+    fn new(
+        tray_event_sender: SyncSender<TrayUiEvent>,
+        on_event_callback: Option<TrayEventCallback>,
+    ) -> Self {
         Self {
             runtime_state: TrayRuntimeState::default(),
             tray_event_sender,
+            on_event_callback,
         }
     }
 
     fn emit_ui_event(&self, ui_event: TrayUiEvent) {
+        if let Some(callback) = &self.on_event_callback {
+            callback(ui_event);
+        }
         let _ = self.tray_event_sender.try_send(ui_event);
     }
 
@@ -175,7 +187,15 @@ impl SystemTrayHandle {
 
 /// Spawns the Linux `ksni` tray icon, returning `None` cleanly if no StatusNotifierWatcher exists.
 pub fn spawn_system_tray(tray_event_sender: SyncSender<TrayUiEvent>) -> Option<SystemTrayHandle> {
-    let tray_service = ClickForgeTrayService::new(tray_event_sender);
+    spawn_system_tray_with_callback(tray_event_sender, None)
+}
+
+/// Spawns the Linux `ksni` tray icon with an optional immediate event hook for zero-delay actions.
+pub fn spawn_system_tray_with_callback(
+    tray_event_sender: SyncSender<TrayUiEvent>,
+    on_event_callback: Option<TrayEventCallback>,
+) -> Option<SystemTrayHandle> {
+    let tray_service = ClickForgeTrayService::new(tray_event_sender, on_event_callback);
     match tray_service.spawn() {
         Ok(ksni_handle) => Some(SystemTrayHandle { ksni_handle }),
         Err(spawn_error) => {
@@ -335,6 +355,35 @@ mod tests {
         assert_eq!(
             &stopped_icon.data[dot_center_offset..dot_center_offset + 4],
             &COLOR_STATUS_CRIMSON
+        );
+    }
+
+    #[test]
+    fn tray_event_callback_fires_immediately_alongside_channel_delivery() {
+        use std::sync::Mutex;
+        use std::sync::mpsc;
+
+        let (event_sender, event_receiver) = mpsc::sync_channel(4);
+        let observed_callbacks = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&observed_callbacks);
+        let callback: TrayEventCallback = Arc::new(move |tray_event| {
+            let mut guard = recorded_clone
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.push(tray_event);
+        });
+
+        let tray_service = ClickForgeTrayService::new(event_sender, Some(callback));
+        tray_service.emit_ui_event(TrayUiEvent::EmergencyStopAll);
+
+        let callback_events = observed_callbacks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(callback_events, vec![TrayUiEvent::EmergencyStopAll]);
+        assert_eq!(
+            event_receiver.try_recv().ok(),
+            Some(TrayUiEvent::EmergencyStopAll)
         );
     }
 }

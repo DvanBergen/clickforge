@@ -128,18 +128,35 @@ pub struct HoveredDropSlot {
 pub struct BlockDragState {
     pub active_drag: Option<ActiveBlockDrag>,
     pub hovered_slot: Option<HoveredDropSlot>,
+    pub previous_frame_hovered_slot: Option<HoveredDropSlot>,
     pub is_hovering_trigger_hat: bool,
     pub is_hovering_trash_zone: bool,
     pub palette_rect: Option<Rect>,
     pub palette_search_query: String,
     pub selected_category_filter: PaletteCategoryFilter,
+    pub active_canvas_trigger: Option<TriggerBlock>,
 }
 
 impl BlockDragState {
-    /// Clears per-frame hover candidates before painting the block canvas.
+    /// Snapshots the previous frame's winning drop slot and clears per-frame targets.
     pub fn reset_frame_targets(&mut self) {
+        self.previous_frame_hovered_slot =
+            if self.is_dragging_statement() && !self.is_hovering_trash_zone {
+                self.hovered_slot
+            } else {
+                None
+            };
         self.hovered_slot = None;
         self.is_hovering_trigger_hat = false;
+    }
+
+    /// Cancels any active drag gesture and clears cached hover targets.
+    pub fn cancel_active_drag(&mut self) {
+        self.active_drag = None;
+        self.hovered_slot = None;
+        self.previous_frame_hovered_slot = None;
+        self.is_hovering_trigger_hat = false;
+        self.is_hovering_trash_zone = false;
     }
 
     /// Returns true while any block drag gesture is active.
@@ -155,6 +172,8 @@ impl BlockDragState {
         preview_summary: impl Into<String>,
         category: BlockCategory,
     ) {
+        self.hovered_slot = None;
+        self.previous_frame_hovered_slot = None;
         self.active_drag = Some(ActiveBlockDrag {
             payload,
             preview_label: preview_label.into(),
@@ -173,6 +192,8 @@ impl BlockDragState {
         preview_summary: impl Into<String>,
         custom_color: CustomBlockColor,
     ) {
+        self.hovered_slot = None;
+        self.previous_frame_hovered_slot = None;
         self.active_drag = Some(ActiveBlockDrag {
             payload,
             preview_label: preview_label.into(),
@@ -212,10 +233,12 @@ impl BlockDragState {
         }
     }
 
-    /// Evaluates a candidate insertion slot against pointer position, favoring nested branch slots.
+    /// Evaluates a candidate insertion slot against pointer position and visible scroll viewport.
+    #[allow(clippy::too_many_arguments)]
     pub fn offer_slot_candidate(
         &mut self,
         pointer_pos: Pos2,
+        viewport_clip_rect: Rect,
         target_slot: BlockSlotTarget,
         line_y_px: f32,
         min_x_px: f32,
@@ -223,6 +246,14 @@ impl BlockDragState {
         nesting_depth: usize,
     ) {
         if !self.is_dragging_statement() || self.is_hovering_trash_zone {
+            return;
+        }
+        if !viewport_clip_rect.contains(pointer_pos)
+            || !viewport_clip_rect.y_range().contains(line_y_px)
+        {
+            return;
+        }
+        if max_x_px < viewport_clip_rect.min.x || min_x_px > viewport_clip_rect.max.x {
             return;
         }
         let is_within_x = pointer_pos.x >= min_x_px - PALETTE_DROP_MARGIN_X_PX
@@ -276,6 +307,7 @@ pub enum PaletteAction {
     ApplyTrigger(TriggerBlock),
     AppendStatement(StatementKind),
     OpenNewCustomBlockModal,
+    OpenStarterTilesBrowser,
     EditCustomBlock(String),
     DeleteCustomBlock(String),
 }
@@ -647,12 +679,24 @@ fn render_palette_mini_block(
     }
 
     let is_popup_open = Popup::is_any_open(ui.ctx());
+    let is_already_active_trigger = is_trigger_hat
+        && is_template_identical_to_active_trigger(
+            template.id,
+            drag_state.active_canvas_trigger.as_ref(),
+        );
     if response.hovered() && !is_popup_open {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        let hover_badge_text = if is_already_active_trigger {
+            "Active"
+        } else if is_trigger_hat {
+            "Set"
+        } else {
+            "+"
+        };
         ui.painter().text(
             pos2(body_rect.max.x - 10.0, text_center_y_px),
             Align2::RIGHT_CENTER,
-            if is_trigger_hat { "Set" } else { "+" },
+            hover_badge_text,
             FontId::new(11.5, font_family_semibold()),
             visual_colors.text_muted,
         );
@@ -667,9 +711,26 @@ fn render_palette_mini_block(
             template.summary,
             template.category,
         );
-    } else if response.clicked() {
+    } else if response.clicked() && !is_already_active_trigger {
         let (palette_action, _) = build_template_action_and_payload(template.id);
         emitted_actions.push(palette_action);
     }
     ui.add_space(4.0);
 }
+
+fn is_template_identical_to_active_trigger(
+    template_id: templates::PaletteTemplateId,
+    active_trigger: Option<&TriggerBlock>,
+) -> bool {
+    let Some(current_trigger) = active_trigger else {
+        return false;
+    };
+    let (palette_action, _) = build_template_action_and_payload(template_id);
+    matches!(
+        palette_action,
+        PaletteAction::ApplyTrigger(candidate_trigger) if candidate_trigger == *current_trigger
+    )
+}
+
+#[cfg(test)]
+mod tests;

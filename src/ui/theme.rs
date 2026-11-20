@@ -762,6 +762,7 @@ pub fn map_egui_key_to_sdk_key(egui_key: egui::Key) -> Option<KeyCode> {
         egui::Key::Period => KeyCode::Period,
         egui::Key::Slash => KeyCode::Slash,
         egui::Key::NumLock => KeyCode::NumLock,
+        egui::Key::Plus => KeyCode::NumpadAdd,
         _ => return None,
     };
     Some(mapped_key)

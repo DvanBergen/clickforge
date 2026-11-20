@@ -293,6 +293,27 @@ impl ConditionExpr {
             }
         }
     }
+
+    /// Computes the maximum boolean nesting depth of this condition tree (leaf nodes have depth 0).
+    pub fn nesting_depth(&self) -> usize {
+        match self {
+            Self::IsInputPressed { .. }
+            | Self::RandomChance { .. }
+            | Self::CompareVariable { .. } => 0,
+            Self::Not { inner_condition } => inner_condition.nesting_depth().saturating_add(1),
+            Self::And {
+                left_condition,
+                right_condition,
+            }
+            | Self::Or {
+                left_condition,
+                right_condition,
+            } => left_condition
+                .nesting_depth()
+                .max(right_condition.nesting_depth())
+                .saturating_add(1),
+        }
+    }
 }
 
 /// Complete Scratch-style statement AST supported by ClickForge v1.
@@ -544,9 +565,16 @@ impl VisualProgram {
         block_tree::remove_from_slice(&mut self.statements, target_block_id)
     }
 
-    /// Moves a block from its current location to `target_slot`, preventing self-nesting cycles.
+    /// Moves a block from its current location to `target_slot`, preventing self-nesting cycles
+    /// and rejecting invalid target slots or no-op same-position moves without mutating the tree.
     pub fn move_block(&mut self, source_block_id: BlockId, target_slot: BlockSlotTarget) -> bool {
         if self.would_create_cycle(source_block_id, target_slot) {
+            return false;
+        }
+        if block_tree::resolve_target_slice(&self.statements, target_slot).is_none() {
+            return false;
+        }
+        if block_tree::is_same_position_move(&self.statements, source_block_id, target_slot) {
             return false;
         }
         let adjusted_slot = block_tree::adjust_slot_for_same_parent_move(

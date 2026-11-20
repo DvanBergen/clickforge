@@ -22,14 +22,32 @@ impl VisualProgramHistory {
         &mut self,
         previous_program: VisualProgram,
         current_block_count: usize,
-        is_pointer_down: bool,
+        is_continuous_edit: bool,
     ) {
-        let should_coalesce_drag = is_pointer_down
+        self.record_snapshot_at(
+            previous_program,
+            current_block_count,
+            is_continuous_edit,
+            Instant::now(),
+        );
+    }
+
+    fn record_snapshot_at(
+        &mut self,
+        previous_program: VisualProgram,
+        current_block_count: usize,
+        is_continuous_edit: bool,
+        now: Instant,
+    ) {
+        let should_coalesce_edit = is_continuous_edit
             && self.last_block_count == current_block_count
             && self.last_push_at.is_some_and(|pushed_at| {
-                pushed_at.elapsed() < Duration::from_millis(UNDO_COALESCE_WINDOW_MS)
+                now.saturating_duration_since(pushed_at)
+                    < Duration::from_millis(UNDO_COALESCE_WINDOW_MS)
             });
-        if should_coalesce_drag {
+        if should_coalesce_edit {
+            // Refresh the coalesce timestamp so long drags and continuous typing stay one undo step.
+            self.last_push_at = Some(now);
             return;
         }
         if self
@@ -44,7 +62,7 @@ impl VisualProgramHistory {
         }
         self.undo_stack.push_back(previous_program);
         self.redo_stack.clear();
-        self.last_push_at = Some(Instant::now());
+        self.last_push_at = Some(now);
         self.last_block_count = current_block_count;
     }
 
@@ -75,7 +93,7 @@ impl ClickForgeWorkbenchApp {
         script_id: &str,
         previous_program: VisualProgram,
         current_block_count: usize,
-        is_pointer_down: bool,
+        is_continuous_edit: bool,
     ) {
         if self.visual_history_by_script_id.len() >= MAX_TRACKED_HISTORY_SCRIPTS
             && !self.visual_history_by_script_id.contains_key(script_id)
@@ -92,7 +110,7 @@ impl ClickForgeWorkbenchApp {
         self.visual_history_by_script_id
             .entry(script_id.to_string())
             .or_default()
-            .record_snapshot(previous_program, current_block_count, is_pointer_down);
+            .record_snapshot(previous_program, current_block_count, is_continuous_edit);
     }
 
     pub(crate) fn undo_active_visual_edit(&mut self) {
@@ -109,7 +127,7 @@ impl ClickForgeWorkbenchApp {
             return;
         };
         self.scripts[active_index].visual_program = restored_program;
-        self.mark_script_dirty(&script_id);
+        self.sync_dirty_flag_against_last_synced(&script_id);
         self.show_toast("Undid visual block edit.", false);
     }
 
@@ -127,7 +145,53 @@ impl ClickForgeWorkbenchApp {
             return;
         };
         self.scripts[active_index].visual_program = restored_program;
-        self.mark_script_dirty(&script_id);
+        self.sync_dirty_flag_against_last_synced(&script_id);
         self.show_toast("Redid visual block edit.", false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use clickforge_sdk::{InputTrigger, MouseButton};
+
+    use super::VisualProgramHistory;
+    use crate::models::{StatementKind, TriggerBlock, VisualProgram};
+
+    fn make_wait_program(delay_ms: u64) -> VisualProgram {
+        let mut program = VisualProgram::new(TriggerBlock::WhileInputHeld {
+            trigger_input: InputTrigger::Mouse(MouseButton::Left),
+            additional_held_inputs: Vec::new(),
+        });
+        program.append_root_block(StatementKind::WaitFixed { delay_ms });
+        program
+    }
+
+    #[test]
+    fn continuous_edit_coalescing_refreshes_timestamp_across_long_drags_and_typing() {
+        let mut history = VisualProgramHistory::default();
+        let start_time = Instant::now();
+
+        history.record_snapshot_at(make_wait_program(10), 1, true, start_time);
+        history.record_snapshot_at(
+            make_wait_program(20),
+            1,
+            true,
+            start_time + Duration::from_millis(300),
+        );
+        // 600 ms after initial push, but only 300 ms since last coalesced tick: must still coalesce.
+        history.record_snapshot_at(
+            make_wait_program(30),
+            1,
+            true,
+            start_time + Duration::from_millis(600),
+        );
+
+        let restored = history
+            .undo(make_wait_program(40))
+            .expect("expected single coalesced undo entry");
+        assert_eq!(restored, make_wait_program(10));
+        assert!(history.undo(restored).is_none());
     }
 }

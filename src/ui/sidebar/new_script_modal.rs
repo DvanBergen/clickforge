@@ -1,16 +1,19 @@
 use clickforge_sdk::KeyCode;
 use egui::{
-    Align, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modal, RichText, Stroke,
-    TextEdit, Theme, Ui, vec2,
+    Align, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modal, Modifiers, RichText,
+    Stroke, TextEdit, Theme, Ui, vec2,
 };
 
 use crate::models::ScriptMode;
+use crate::models::validation::MAX_SCRIPT_NAME_CHARS;
+use crate::ui::blueprints_modal::BlueprintsModalTab;
 use crate::ui::sidebar::{BADGE_ACCENT, BADGE_HOVER_ACTION, SidebarAction};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_PILL_PX,
-    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX, FONT_SIZE_SMALL_PX,
-    INK_ON_ACCENT, STATUS_RUNNING_INK, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED,
-    TEXT_PRIMARY, build_styled_button, render_badge_pill, rich_bold, rich_mono_bold, rich_semibold,
+    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
+    FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_RUNNING_INK, SURFACE_ELEVATED, SURFACE_HOVER,
+    SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, build_styled_button, render_badge_pill, rich_bold,
+    rich_mono_bold, rich_semibold,
 };
 
 const NEW_SCRIPT_MODAL_WIDTH_PX: f32 = 468.0;
@@ -94,12 +97,18 @@ pub fn render_new_script_modal(
             let name_response = ui.add(
                 TextEdit::singleline(&mut modal_state.script_name)
                     .desired_width(f32::INFINITY)
+                    .char_limit(MAX_SCRIPT_NAME_CHARS)
                     .hint_text("Enter script name"),
             );
             if modal_state.should_focus_name_input {
                 name_response.request_focus();
                 modal_state.should_focus_name_input = false;
             }
+            let did_submit_name_via_enter = (name_response.has_focus()
+                || name_response.lost_focus())
+                && ui
+                    .ctx()
+                    .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
             render_modal_field_label(ui, "Execution Scope");
             ui.horizontal(|ui| {
@@ -117,7 +126,7 @@ pub fn render_new_script_modal(
             });
 
             render_modal_field_label(ui, "Starting Mode");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (option, label_text) in TEMPLATE_CHOICES {
                     if render_choice_chip(ui, label_text, modal_state.template_choice == option) {
                         modal_state.template_choice = option;
@@ -131,7 +140,12 @@ pub fn render_new_script_modal(
             ui.add_space(14.0);
             ui.separator();
             ui.add_space(10.0);
-            render_new_script_footer_buttons(ui, modal_state, emitted_actions);
+            render_new_script_footer_buttons(
+                ui,
+                modal_state,
+                did_submit_name_via_enter,
+                emitted_actions,
+            );
         });
 
     if modal_response.should_close() {
@@ -251,39 +265,65 @@ fn render_choice_chip(ui: &mut Ui, label_text: &str, is_selected: bool) -> bool 
 fn render_new_script_footer_buttons(
     ui: &mut Ui,
     modal_state: &mut NewScriptModalState,
+    did_submit_name_via_enter: bool,
     emitted_actions: &mut Vec<SidebarAction>,
 ) {
     let trimmed_name = modal_state.script_name.trim().to_string();
     let can_create = !trimmed_name.is_empty();
-    let mut should_submit = can_create && ui.ctx().input(|input| input.key_pressed(Key::Enter));
+    let mut should_submit = can_create && did_submit_name_via_enter;
 
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let (fill, ink) = if can_create {
-            (ACCENT_PRIMARY, INK_ON_ACCENT)
-        } else {
-            (SURFACE_ELEVATED, TEXT_MUTED)
-        };
-        let create = build_styled_button(
-            rich_semibold("Create Script", FONT_SIZE_BODY_PX, ink),
-            fill,
-            Color32::TRANSPARENT,
+    ui.horizontal(|ui| {
+        let blueprints_button = build_styled_button(
+            rich_semibold("Browse Blueprints...", FONT_SIZE_SMALL_PX, ACCENT_PRIMARY),
+            ACCENT_PRIMARY_TINT,
+            ACCENT_PRIMARY,
             CORNER_RADIUS_SM_PX,
-            vec2(110.0, 30.0),
+            vec2(0.0, 30.0),
         );
-        should_submit |= ui.add_enabled(can_create, create).clicked();
-        let cancel = build_styled_button(
-            rich_semibold("Cancel", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
-            SURFACE_ELEVATED,
-            BORDER_SUBTLE,
-            CORNER_RADIUS_SM_PX,
-            vec2(74.0, 30.0),
-        );
-        if ui.add(cancel).clicked() {
+        if ui
+            .add(blueprints_button)
+            .on_hover_text("Explore curated Visual Blueprints, Starter Tiles, and Rust Snippets")
+            .clicked()
+        {
+            let target_tab = if modal_state.template_choice == NewScriptTemplateChoice::AdvancedRust
+            {
+                BlueprintsModalTab::RustSnippets
+            } else {
+                BlueprintsModalTab::VisualBlueprints
+            };
             modal_state.is_open = false;
+            emitted_actions.push(SidebarAction::OpenBlueprintsModal(target_tab));
+            return;
         }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (fill, ink) = if can_create {
+                (ACCENT_PRIMARY, INK_ON_ACCENT)
+            } else {
+                (SURFACE_ELEVATED, TEXT_MUTED)
+            };
+            let create = build_styled_button(
+                rich_semibold("Create Script", FONT_SIZE_BODY_PX, ink),
+                fill,
+                Color32::TRANSPARENT,
+                CORNER_RADIUS_SM_PX,
+                vec2(110.0, 30.0),
+            );
+            should_submit |= ui.add_enabled(can_create, create).clicked();
+            let cancel = build_styled_button(
+                rich_semibold("Cancel", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
+                SURFACE_ELEVATED,
+                BORDER_SUBTLE,
+                CORNER_RADIUS_SM_PX,
+                vec2(74.0, 30.0),
+            );
+            if ui.add(cancel).clicked() {
+                modal_state.is_open = false;
+            }
+        });
     });
 
-    if should_submit {
+    if should_submit && modal_state.is_open {
         emitted_actions.push(SidebarAction::CreateScript {
             name: trimmed_name,
             is_selected_game_scope: modal_state.is_selected_game_scope,
