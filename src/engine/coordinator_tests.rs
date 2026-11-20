@@ -147,6 +147,7 @@ fn coordinator_enforces_focus_gating_kill_switch_and_key_capture() -> Result<(),
         })),
         on_ui_repaint_needed: None,
         shutdown_flag: Arc::new(AtomicBool::new(false)),
+        self_window_active_flag: Arc::new(AtomicBool::new(false)),
         script_build_cache_dir: None,
     });
 
@@ -235,6 +236,7 @@ fn coordinator_refuses_to_arm_script_without_kill_switch() {
         on_tray_state_changed: None,
         on_ui_repaint_needed: None,
         shutdown_flag: Arc::new(AtomicBool::new(false)),
+        self_window_active_flag: Arc::new(AtomicBool::new(false)),
         script_build_cache_dir: None,
     });
 
@@ -274,6 +276,7 @@ fn coordinator_toggles_script_armed_state_via_arm_toggle_key() {
         on_tray_state_changed: None,
         on_ui_repaint_needed: None,
         shutdown_flag: Arc::new(AtomicBool::new(false)),
+        self_window_active_flag: Arc::new(AtomicBool::new(false)),
         script_build_cache_dir: None,
     });
 
@@ -398,6 +401,7 @@ fn failed_trigger_intercept_logs_warning_once_without_tick_spam() -> Result<(), 
         on_tray_state_changed: None,
         on_ui_repaint_needed: None,
         shutdown_flag: Arc::new(AtomicBool::new(false)),
+        self_window_active_flag: Arc::new(AtomicBool::new(false)),
         script_build_cache_dir: None,
     });
 
@@ -512,6 +516,7 @@ fn manual_compile_on_disabled_script_preserves_compiling_phase() -> Result<(), S
         on_tray_state_changed: None,
         on_ui_repaint_needed: None,
         shutdown_flag: Arc::new(AtomicBool::new(false)),
+        self_window_active_flag: Arc::new(AtomicBool::new(false)),
         script_build_cache_dir: Some(cache_directory.clone()),
     });
 
@@ -606,6 +611,7 @@ fn coordinator_syncs_custom_blocks_live_and_enforces_kill_switch_collisions() ->
         on_tray_state_changed: None,
         on_ui_repaint_needed: None,
         shutdown_flag: Arc::new(AtomicBool::new(false)),
+        self_window_active_flag: Arc::new(AtomicBool::new(false)),
         script_build_cache_dir: None,
     });
 
@@ -650,6 +656,98 @@ fn coordinator_syncs_custom_blocks_live_and_enforces_kill_switch_collisions() ->
             .map(|status| status.phase)
             == Some(ScriptExecutionPhase::Error)
     }));
+
+    handle.shutdown();
+    Ok(())
+}
+
+#[test]
+fn self_window_guard_pauses_selected_game_and_releases_intercept_until_cleared()
+-> Result<(), String> {
+    let mut game_script = build_focus_gated_game_script();
+    game_script.intercept_trigger_input = true;
+
+    let (focus_sender, focus_receiver) = mpsc::sync_channel(16);
+    let shared_window = Arc::new(Mutex::new(None::<ActiveWindowSnapshot>));
+    let provider_window = Arc::clone(&shared_window);
+    let sink = Arc::new(RecordingSink::default());
+    let physical = Arc::new(TestPhysicalInput::default());
+    let intercept = Arc::new(TrackingIntercept::default());
+    let self_window_active_flag = Arc::new(AtomicBool::new(false));
+
+    let handle = start_coordinator(CoordinatorStartConfig {
+        initial_scripts: vec![game_script.clone()],
+        initial_custom_blocks: Vec::new(),
+        input_sink: Arc::clone(&sink) as Arc<dyn InputSink>,
+        physical_input: Arc::clone(&physical) as Arc<dyn PhysicalInputReader>,
+        trigger_intercept: Arc::clone(&intercept) as Arc<dyn TriggerInterceptControl>,
+        input_status: InputSubsystemStatus::default(),
+        window_snapshot_provider: Arc::new(move || {
+            let current = provider_window.lock().ok().and_then(|guard| guard.clone());
+            (current, Vec::new(), Vec::new())
+        }),
+        input_event_receiver: None,
+        focus_event_receiver: Some(focus_receiver),
+        on_tray_state_changed: None,
+        on_ui_repaint_needed: None,
+        shutdown_flag: Arc::new(AtomicBool::new(false)),
+        self_window_active_flag: Arc::clone(&self_window_active_flag),
+        script_build_cache_dir: None,
+    });
+
+    let focused_game = ActiveWindowSnapshot {
+        window_id: Some(11),
+        title: "Here Comes the Horde".to_string(),
+        app_id: "steam_app_2560650".to_string(),
+        pid: Some(3543),
+        is_focused: true,
+        compositor_name: "niri".to_string(),
+    };
+    if let Ok(mut guard) = shared_window.lock() {
+        *guard = Some(focused_game.clone());
+    }
+    let _ = focus_sender.send(focused_game);
+    physical.is_left_mouse_held.store(true, Ordering::SeqCst);
+
+    assert!(wait_until_condition(|| {
+        intercept.is_intercept_active()
+            && sink.click_count.load(Ordering::SeqCst) >= 1
+            && !handle.snapshot().is_paused_for_self_window
+    }));
+
+    // Moving pointer onto ClickForge on DP-1 while DP-2 game still holds keyboard focus.
+    self_window_active_flag.store(true, Ordering::Release);
+    assert!(wait_until_condition(|| {
+        let snapshot = handle.snapshot();
+        let phase = snapshot
+            .status_for_script(&game_script.id)
+            .map(|status| status.phase);
+        snapshot.is_paused_for_self_window
+            && !intercept.is_intercept_active()
+            && phase == Some(ScriptExecutionPhase::WaitingForFocus)
+    }));
+
+    let clicks_when_paused = sink.click_count.load(Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(MULTI_TICK_STABILITY_WINDOW_MS));
+    assert_eq!(sink.click_count.load(Ordering::SeqCst), clicks_when_paused);
+
+    // Moving pointer off ClickForge cleanly re-arms the focused DP-2 game script and grab.
+    self_window_active_flag.store(false, Ordering::Release);
+    assert!(wait_until_condition(|| {
+        !handle.snapshot().is_paused_for_self_window
+            && intercept.is_intercept_active()
+            && sink.click_count.load(Ordering::SeqCst) > clicks_when_paused
+    }));
+
+    // Global scripts must also drop EVIOCGRAB while ClickForge is hovered or focused.
+    let mut global_script = game_script;
+    global_script.target_scope = TargetScope::Global;
+    handle.send_command(CoordinatorCommand::UpsertScript(global_script))?;
+    assert!(wait_until_condition(|| intercept.is_intercept_active()));
+    self_window_active_flag.store(true, Ordering::Release);
+    assert!(wait_until_condition(|| !intercept.is_intercept_active()));
+    self_window_active_flag.store(false, Ordering::Release);
+    assert!(wait_until_condition(|| intercept.is_intercept_active()));
 
     handle.shutdown();
     Ok(())

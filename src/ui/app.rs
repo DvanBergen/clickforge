@@ -1,3 +1,4 @@
+mod self_window_guard;
 mod toasts;
 
 use std::collections::{HashMap, HashSet};
@@ -45,9 +46,11 @@ use crate::ui::theme::{
     map_egui_key_to_sdk_key, rich_bold,
 };
 
+use self_window_guard::evaluate_self_window_guard_from_raw_input;
 pub(crate) use toasts::{DeletedScriptUndoEntry, StatusToast};
 
 const ACTIVE_REPAINT_INTERVAL_MS: u64 = 50;
+const SELF_ACTIVE_REPAINT_INTERVAL_MS: u64 = 100;
 const IDLE_REPAINT_INTERVAL_MS: u64 = 250;
 const HIDDEN_REPAINT_INTERVAL_MS: u64 = 250;
 const WAYLAND_DISPLAY_ENV_VAR: &str = "WAYLAND_DISPLAY";
@@ -65,6 +68,7 @@ pub struct WorkbenchLaunchBundle {
     pub tray_handle: Option<Arc<SystemTrayHandle>>,
     pub tray_event_receiver: Receiver<TrayUiEvent>,
     pub shutdown_flag: Arc<AtomicBool>,
+    pub self_window_active_flag: Arc<AtomicBool>,
 }
 
 /// Top-level workspace tab switching between the live control center and script editor.
@@ -91,6 +95,7 @@ pub struct ClickForgeWorkbenchApp {
     tray_handle: Option<Arc<SystemTrayHandle>>,
     tray_event_receiver: Receiver<TrayUiEvent>,
     shutdown_flag: Arc<AtomicBool>,
+    self_window_active_flag: Arc<AtomicBool>,
     latest_snapshot: CoordinatorSnapshot,
     pub(crate) active_key_capture: Option<KeyCaptureTarget>,
     pub(crate) target_picker_state: TargetPickerState,
@@ -101,6 +106,7 @@ pub struct ClickForgeWorkbenchApp {
     pub(crate) visual_history_by_script_id: HashMap<String, VisualProgramHistory>,
     pub(crate) status_toast: Option<StatusToast>,
     pub(crate) last_deleted_script: Option<DeletedScriptUndoEntry>,
+    is_pointer_inside_window: bool,
     is_window_hidden_to_tray: bool,
     should_allow_window_close: bool,
     did_apply_initial_visibility: bool,
@@ -130,6 +136,7 @@ impl ClickForgeWorkbenchApp {
             tray_handle: bundle.tray_handle,
             tray_event_receiver: bundle.tray_event_receiver,
             shutdown_flag: bundle.shutdown_flag,
+            self_window_active_flag: bundle.self_window_active_flag,
             latest_snapshot: initial_snapshot,
             active_key_capture: None,
             target_picker_state: TargetPickerState::default(),
@@ -140,6 +147,7 @@ impl ClickForgeWorkbenchApp {
             visual_history_by_script_id: HashMap::new(),
             status_toast: None,
             last_deleted_script: None,
+            is_pointer_inside_window: false,
             is_window_hidden_to_tray: false,
             should_allow_window_close: false,
             did_apply_initial_visibility: false,
@@ -232,6 +240,24 @@ impl ClickForgeWorkbenchApp {
         }
     }
 
+    fn refresh_self_window_active_guard(&mut self, egui_context: &egui::Context) {
+        let (is_minimized_or_occluded, has_keyboard_focus) = egui_context.input(|input_state| {
+            let viewport_info = input_state.viewport();
+            (
+                viewport_info.minimized == Some(true) || viewport_info.occluded == Some(true),
+                viewport_info.focused == Some(true),
+            )
+        });
+        if self.is_window_hidden_to_tray || is_minimized_or_occluded {
+            self.is_pointer_inside_window = false;
+            self.self_window_active_flag.store(false, Ordering::Release);
+            return;
+        }
+        let is_self_active = self.is_pointer_inside_window || has_keyboard_focus;
+        self.self_window_active_flag
+            .store(is_self_active, Ordering::Release);
+    }
+
     fn schedule_repaint_pacing(&self, egui_context: &egui::Context) {
         let has_active_execution = self.latest_snapshot.script_statuses.iter().any(|status| {
             matches!(
@@ -246,6 +272,8 @@ impl ClickForgeWorkbenchApp {
             || self.block_drag_state.active_drag.is_some()
         {
             ACTIVE_REPAINT_INTERVAL_MS
+        } else if self.self_window_active_flag.load(Ordering::Acquire) {
+            SELF_ACTIVE_REPAINT_INTERVAL_MS
         } else {
             IDLE_REPAINT_INTERVAL_MS
         };
@@ -446,6 +474,17 @@ impl ClickForgeWorkbenchApp {
 }
 
 impl eframe::App for ClickForgeWorkbenchApp {
+    fn raw_input_hook(&mut self, _egui_context: &egui::Context, raw_input: &mut egui::RawInput) {
+        let (is_pointer_inside, is_self_active) = evaluate_self_window_guard_from_raw_input(
+            self.is_pointer_inside_window,
+            self.is_window_hidden_to_tray,
+            raw_input,
+        );
+        self.is_pointer_inside_window = is_pointer_inside;
+        self.self_window_active_flag
+            .store(is_self_active, Ordering::Release);
+    }
+
     fn logic(&mut self, egui_context: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.did_apply_initial_visibility {
             self.did_apply_initial_visibility = true;
@@ -464,12 +503,16 @@ impl eframe::App for ClickForgeWorkbenchApp {
 
         self.handle_tray_events(egui_context);
         self.handle_close_request(egui_context);
+        self.refresh_self_window_active_guard(egui_context);
         self.latest_snapshot = self.coordinator.snapshot();
         self.schedule_repaint_pacing(egui_context);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let egui_context = ui.ctx().clone();
+        self.is_pointer_inside_window =
+            egui_context.input(|input_state| input_state.pointer.has_pointer());
+        self.refresh_self_window_active_guard(&egui_context);
         self.process_active_key_capture(&egui_context);
         self.process_keyboard_shortcuts(&egui_context);
 
@@ -571,6 +614,8 @@ impl eframe::App for ClickForgeWorkbenchApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.persist_settings_quietly();
+        self.is_pointer_inside_window = false;
+        self.self_window_active_flag.store(false, Ordering::Release);
         self.shutdown_flag.store(true, Ordering::SeqCst);
         self.coordinator.shutdown();
         if let Some(tray_handle) = &self.tray_handle {

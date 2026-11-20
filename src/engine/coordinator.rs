@@ -40,6 +40,7 @@ pub struct CoordinatorStartConfig {
     pub on_tray_state_changed: Option<Arc<dyn Fn(TrayRuntimeState) + Send + Sync>>,
     pub on_ui_repaint_needed: Option<Arc<dyn Fn() + Send + Sync>>,
     pub shutdown_flag: Arc<AtomicBool>,
+    pub self_window_active_flag: Arc<AtomicBool>,
     pub script_build_cache_dir: Option<PathBuf>,
 }
 

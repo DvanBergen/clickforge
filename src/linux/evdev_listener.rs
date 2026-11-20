@@ -1,3 +1,5 @@
+mod grabbed_pointer;
+
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -14,11 +16,11 @@ use tracing::{debug, error, info, warn};
 
 use crate::linux::VIRTUAL_DEVICE_NAME;
 use crate::linux::evdev_keymap::{evdev_to_trigger, key_code_to_evdev, trigger_to_evdev};
-use crate::linux::trigger_interceptor::{
-    GrabbedEventDecision, TriggerInterceptor, classify_grabbed_pointer_event,
-};
+use crate::linux::trigger_interceptor::TriggerInterceptor;
 use crate::linux::uinput_injector::UinputInjector;
 use crate::models::runtime_contracts::{PhysicalInputReader, TriggerInterceptSpec};
+
+use grabbed_pointer::process_grabbed_batch;
 
 const INPUT_DEVICES_DIRECTORY: &str = "/dev/input";
 const INPUT_EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -28,8 +30,8 @@ const GRAB_IDLE_POLL_MICROS: u64 = 500;
 const DEVICE_RESCAN_INTERVAL_MS: u64 = 3_000;
 const MOUSE_BUTTON_SLOT_COUNT: usize = 5;
 const KEY_CODE_SLOT_COUNT: usize = 103;
-const KEY_STATE_RELEASED: i32 = 0;
-const KEY_STATE_PRESSED: i32 = 1;
+pub(super) const KEY_STATE_RELEASED: i32 = 0;
+pub(super) const KEY_STATE_PRESSED: i32 = 1;
 
 /// Initial readiness report returned synchronously when starting the `evdev` listener.
 #[derive(Debug, Clone)]
@@ -260,6 +262,7 @@ impl Drop for MonitoredDevicePool {
 /// Scans physical `/dev/input/event*` devices and starts the non-blocking background input thread.
 pub fn start_evdev_listener(
     shutdown_flag: Arc<AtomicBool>,
+    self_window_active_flag: Arc<AtomicBool>,
     shared_state: Arc<SharedPhysicalInputState>,
     trigger_interceptor: Arc<TriggerInterceptor>,
     uinput_injector: Option<Arc<UinputInjector>>,
@@ -291,6 +294,7 @@ pub fn start_evdev_listener(
             run_evdev_event_loop(
                 device_pool,
                 shutdown_flag,
+                self_window_active_flag,
                 shared_state,
                 trigger_interceptor,
                 event_sender,
@@ -313,6 +317,7 @@ pub fn is_virtual_clickforge_device(device_name: &str) -> bool {
 fn run_evdev_event_loop(
     mut device_pool: MonitoredDevicePool,
     shutdown_flag: Arc<AtomicBool>,
+    self_window_active_flag: Arc<AtomicBool>,
     shared_state: Arc<SharedPhysicalInputState>,
     trigger_interceptor: Arc<TriggerInterceptor>,
     event_sender: SyncSender<(InputTrigger, bool)>,
@@ -336,6 +341,7 @@ fn run_evdev_event_loop(
                 &mut is_suppressed_trigger_held,
             );
         } else if let Some((pending_spec, pending_generation)) = deferred_intercept_spec
+            && !self_window_active_flag.load(Ordering::Acquire)
             && !device_pool.is_trigger_physically_held_on_pointer(pending_spec.trigger_input)
         {
             deferred_intercept_spec = None;
@@ -360,6 +366,7 @@ fn run_evdev_event_loop(
         let processed_any_event = poll_all_devices(
             &mut device_pool,
             &shared_state,
+            &self_window_active_flag,
             &trigger_interceptor,
             &mut active_intercept_spec,
             &mut is_suppressed_trigger_held,
@@ -473,6 +480,7 @@ fn engage_pointer_grab(
 fn poll_all_devices(
     device_pool: &mut MonitoredDevicePool,
     shared_state: &SharedPhysicalInputState,
+    self_window_active_flag: &AtomicBool,
     trigger_interceptor: &TriggerInterceptor,
     active_intercept_spec: &mut Option<TriggerInterceptSpec>,
     is_suppressed_trigger_held: &mut bool,
@@ -507,6 +515,7 @@ fn poll_all_devices(
                 active_spec,
                 device_pool.uinput_injector.as_deref(),
                 shared_state,
+                self_window_active_flag,
                 is_suppressed_trigger_held,
                 event_sender,
             ) {
@@ -565,60 +574,6 @@ fn process_passive_batch(
         shared_state.record_transition(input_trigger, is_pressed);
         let _ = event_sender.try_send((input_trigger, is_pressed));
     }
-}
-
-fn process_grabbed_batch(
-    events: &[InputEvent],
-    intercept_spec: TriggerInterceptSpec,
-    uinput_injector: Option<&UinputInjector>,
-    shared_state: &SharedPhysicalInputState,
-    is_suppressed_trigger_held: &mut bool,
-    event_sender: &SyncSender<(InputTrigger, bool)>,
-) -> Result<(), String> {
-    let Some(injector) = uinput_injector else {
-        return Err("Missing virtual uinput injector while pointer grab was active.".to_string());
-    };
-    let mut forwarded_frame = Vec::with_capacity(16);
-
-    for input_event in events {
-        match classify_grabbed_pointer_event(
-            *input_event,
-            intercept_spec,
-            shared_state,
-            is_suppressed_trigger_held,
-        ) {
-            GrabbedEventDecision::SuppressTrigger {
-                trigger,
-                is_pressed,
-            } => {
-                shared_state.record_transition(trigger, is_pressed);
-                let _ = event_sender.try_send((trigger, is_pressed));
-            }
-            GrabbedEventDecision::ForwardEvent { mapped_transition } => {
-                if let Some((trigger, is_pressed)) = mapped_transition {
-                    shared_state.record_transition(trigger, is_pressed);
-                    let _ = event_sender.try_send((trigger, is_pressed));
-                }
-                forwarded_frame.push(*input_event);
-            }
-            GrabbedEventDecision::FlushForwardedFrame => {
-                if !forwarded_frame.is_empty() {
-                    injector
-                        .forward_raw_events(&forwarded_frame)
-                        .map_err(|input_error| input_error.to_string())?;
-                    forwarded_frame.clear();
-                }
-            }
-            GrabbedEventDecision::Ignore => {}
-        }
-    }
-
-    if !forwarded_frame.is_empty() {
-        injector
-            .forward_raw_events(&forwarded_frame)
-            .map_err(|input_error| input_error.to_string())?;
-    }
-    Ok(())
 }
 
 fn discover_physical_input_devices(

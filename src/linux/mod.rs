@@ -45,6 +45,14 @@ pub struct LinuxRuntimeHandles {
 
 /// Boots the Linux `/dev/uinput` injector, physical `evdev` listener, RAII interceptor, and window watcher.
 pub fn create_linux_runtime(shutdown_flag: Arc<AtomicBool>) -> LinuxRuntimeHandles {
+    create_linux_runtime_with_self_guard(shutdown_flag, Arc::new(AtomicBool::new(false)))
+}
+
+/// Boots the Linux runtime with a shared atomic flag indicating when ClickForge's own window is active.
+pub fn create_linux_runtime_with_self_guard(
+    shutdown_flag: Arc<AtomicBool>,
+    self_window_active_flag: Arc<AtomicBool>,
+) -> LinuxRuntimeHandles {
     let (input_sink, uinput_for_forwarding, is_uinput_ready, uinput_error) =
         initialize_uinput_sink();
 
@@ -56,6 +64,7 @@ pub fn create_linux_runtime(shutdown_flag: Arc<AtomicBool>) -> LinuxRuntimeHandl
 
     let (listener_status, input_event_receiver) = evdev_listener::start_evdev_listener(
         Arc::clone(&shutdown_flag),
+        self_window_active_flag,
         Arc::clone(&shared_physical_state),
         Arc::clone(&trigger_interceptor),
         uinput_for_forwarding,

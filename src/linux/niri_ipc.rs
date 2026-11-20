@@ -18,14 +18,54 @@ const NIRI_REQUEST_TIMEOUT_MS: u64 = 1_500;
 const NIRI_EVENT_STREAM_READ_TIMEOUT_MS: u64 = 250;
 const MAX_NIRI_IPC_LINE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Snapshot of a `niri` workspace tracked from `"EventStream"` updates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NiriWorkspaceState {
+    pub workspace_id: u64,
+    pub is_focused: bool,
+    pub active_window_id: Option<u64>,
+}
+
 /// Parsed events emitted over `niri`'s persistent `"EventStream"` Unix socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NiriStreamEvent {
     WindowsChanged(Vec<ActiveWindowSnapshot>),
     WindowOpenedOrChanged(ActiveWindowSnapshot),
-    WindowClosed { window_id: u64 },
-    WindowFocusChanged { focused_window_id: Option<u64> },
+    WindowClosed {
+        window_id: u64,
+    },
+    WindowFocusChanged {
+        focused_window_id: Option<u64>,
+    },
+    WorkspacesChanged(Vec<NiriWorkspaceState>),
+    WorkspaceActivated {
+        workspace_id: u64,
+        is_focused: bool,
+    },
+    WorkspaceActiveWindowChanged {
+        workspace_id: u64,
+        active_window_id: Option<u64>,
+    },
     Ignored,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawNiriWorkspace {
+    id: u64,
+    #[serde(default)]
+    is_focused: bool,
+    #[serde(default)]
+    active_window_id: Option<u64>,
+}
+
+impl RawNiriWorkspace {
+    fn into_state(self) -> NiriWorkspaceState {
+        NiriWorkspaceState {
+            workspace_id: self.id,
+            is_focused: self.is_focused,
+            active_window_id: self.active_window_id,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,6 +227,15 @@ pub fn parse_event_stream_line(raw_json_line: &str) -> Result<NiriStreamEvent, S
     if let Some(focus_changed) = root_object.get("WindowFocusChanged") {
         return parse_window_focus_changed_event(focus_changed);
     }
+    if let Some(workspaces_changed) = root_object.get("WorkspacesChanged") {
+        return parse_workspaces_changed_event(workspaces_changed);
+    }
+    if let Some(workspace_activated) = root_object.get("WorkspaceActivated") {
+        return parse_workspace_activated_event(workspace_activated);
+    }
+    if let Some(active_window_changed) = root_object.get("WorkspaceActiveWindowChanged") {
+        return parse_workspace_active_window_changed_event(active_window_changed);
+    }
 
     Ok(NiriStreamEvent::Ignored)
 }
@@ -293,6 +342,61 @@ fn parse_window_focus_changed_event(event_payload: &Value) -> Result<NiriStreamE
     })
 }
 
+fn parse_workspaces_changed_event(event_payload: &Value) -> Result<NiriStreamEvent, String> {
+    let workspaces_value = event_payload
+        .get("workspaces")
+        .ok_or_else(|| "WorkspacesChanged event missing 'workspaces' array".to_string())?;
+    let raw_workspaces: Vec<RawNiriWorkspace> = serde_json::from_value(workspaces_value.clone())
+        .map_err(|parse_error| format!("Invalid WorkspacesChanged payload: {parse_error}"))?;
+    let workspace_states = raw_workspaces
+        .into_iter()
+        .map(RawNiriWorkspace::into_state)
+        .collect();
+    Ok(NiriStreamEvent::WorkspacesChanged(workspace_states))
+}
+
+fn parse_workspace_activated_event(event_payload: &Value) -> Result<NiriStreamEvent, String> {
+    let workspace_id = event_payload
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "WorkspaceActivated event missing numeric 'id'".to_string())?;
+    let is_focused = event_payload
+        .get("focused")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "WorkspaceActivated event missing boolean 'focused'".to_string())?;
+    Ok(NiriStreamEvent::WorkspaceActivated {
+        workspace_id,
+        is_focused,
+    })
+}
+
+fn parse_workspace_active_window_changed_event(
+    event_payload: &Value,
+) -> Result<NiriStreamEvent, String> {
+    let workspace_id = event_payload
+        .get("workspace_id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            "WorkspaceActiveWindowChanged event missing numeric 'workspace_id'".to_string()
+        })?;
+    let Some(active_window_value) = event_payload.get("active_window_id") else {
+        return Err("WorkspaceActiveWindowChanged event missing 'active_window_id'".to_string());
+    };
+    if active_window_value.is_null() {
+        return Ok(NiriStreamEvent::WorkspaceActiveWindowChanged {
+            workspace_id,
+            active_window_id: None,
+        });
+    }
+    let active_window_id = active_window_value.as_u64().ok_or_else(|| {
+        "WorkspaceActiveWindowChanged 'active_window_id' is neither u64 nor null".to_string()
+    })?;
+    Ok(NiriStreamEvent::WorkspaceActiveWindowChanged {
+        workspace_id,
+        active_window_id: Some(active_window_id),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +471,74 @@ mod tests {
         assert_eq!(
             parse_event_stream_line(unrelated_event),
             Ok(NiriStreamEvent::Ignored)
+        );
+    }
+
+    #[test]
+    fn parses_dual_monitor_workspace_events() {
+        let workspaces_changed = r#"{"WorkspacesChanged":{"workspaces":[{"id":1,"idx":1,"name":null,"output":"DP-1","is_urgent":false,"is_active":true,"is_focused":false,"active_window_id":16},{"id":4,"idx":2,"name":null,"output":"DP-1","is_urgent":false,"is_active":false,"is_focused":false,"active_window_id":null},{"id":3,"idx":2,"name":null,"output":"DP-2","is_urgent":false,"is_active":false,"is_focused":false,"active_window_id":null},{"id":2,"idx":1,"name":null,"output":"DP-2","is_urgent":false,"is_active":true,"is_focused":true,"active_window_id":11}]}}"#;
+        assert_eq!(
+            parse_event_stream_line(workspaces_changed),
+            Ok(NiriStreamEvent::WorkspacesChanged(vec![
+                NiriWorkspaceState {
+                    workspace_id: 1,
+                    is_focused: false,
+                    active_window_id: Some(16),
+                },
+                NiriWorkspaceState {
+                    workspace_id: 4,
+                    is_focused: false,
+                    active_window_id: None,
+                },
+                NiriWorkspaceState {
+                    workspace_id: 3,
+                    is_focused: false,
+                    active_window_id: None,
+                },
+                NiriWorkspaceState {
+                    workspace_id: 2,
+                    is_focused: true,
+                    active_window_id: Some(11),
+                },
+            ]))
+        );
+
+        let activated_focused = r#"{"WorkspaceActivated":{"id":1,"focused":true}}"#;
+        assert_eq!(
+            parse_event_stream_line(activated_focused),
+            Ok(NiriStreamEvent::WorkspaceActivated {
+                workspace_id: 1,
+                is_focused: true,
+            })
+        );
+
+        let activated_unfocused = r#"{"WorkspaceActivated":{"id":4,"focused":false}}"#;
+        assert_eq!(
+            parse_event_stream_line(activated_unfocused),
+            Ok(NiriStreamEvent::WorkspaceActivated {
+                workspace_id: 4,
+                is_focused: false,
+            })
+        );
+
+        let active_window_set =
+            r#"{"WorkspaceActiveWindowChanged":{"workspace_id":1,"active_window_id":16}}"#;
+        assert_eq!(
+            parse_event_stream_line(active_window_set),
+            Ok(NiriStreamEvent::WorkspaceActiveWindowChanged {
+                workspace_id: 1,
+                active_window_id: Some(16),
+            })
+        );
+
+        let active_window_cleared =
+            r#"{"WorkspaceActiveWindowChanged":{"workspace_id":1,"active_window_id":null}}"#;
+        assert_eq!(
+            parse_event_stream_line(active_window_cleared),
+            Ok(NiriStreamEvent::WorkspaceActiveWindowChanged {
+                workspace_id: 1,
+                active_window_id: None,
+            })
         );
     }
 

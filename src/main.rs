@@ -10,7 +10,7 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use clickforge::engine::{CoordinatorStartConfig, start_coordinator};
-use clickforge::linux::create_linux_runtime;
+use clickforge::linux::create_linux_runtime_with_self_guard;
 use clickforge::models::TrayUiEvent;
 use clickforge::storage::{AppSettings, CustomBlockRepository, ScriptRepository, SettingsStore};
 use clickforge::tray::spawn_system_tray;
@@ -106,10 +106,14 @@ fn main() -> ExitCode {
     };
 
     let shutdown_flag = Arc::new(AtomicBool::new(false));
+    let self_window_active_flag = Arc::new(AtomicBool::new(false));
     let shared_egui_context: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
     spawn_signal_bridge_thread(Arc::clone(&shutdown_flag), Arc::clone(&shared_egui_context));
 
-    let linux_runtime = create_linux_runtime(Arc::clone(&shutdown_flag));
+    let linux_runtime = create_linux_runtime_with_self_guard(
+        Arc::clone(&shutdown_flag),
+        Arc::clone(&self_window_active_flag),
+    );
     let (tray_event_sender, tray_event_receiver) =
         mpsc::sync_channel::<TrayUiEvent>(MAX_TRAY_EVENT_QUEUE_CAPACITY);
     let tray_handle = spawn_system_tray(tray_event_sender).map(Arc::new);
@@ -152,6 +156,7 @@ fn main() -> ExitCode {
         on_tray_state_changed,
         on_ui_repaint_needed: Some(on_ui_repaint_needed),
         shutdown_flag: Arc::clone(&shutdown_flag),
+        self_window_active_flag: Arc::clone(&self_window_active_flag),
         script_build_cache_dir: None,
     };
     let coordinator = start_coordinator(coordinator_config);
@@ -177,6 +182,7 @@ fn main() -> ExitCode {
         tray_handle,
         tray_event_receiver,
         shutdown_flag: Arc::clone(&shutdown_flag),
+        self_window_active_flag,
     };
 
     let shared_context_for_creator = Arc::clone(&shared_egui_context);

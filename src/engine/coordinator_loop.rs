@@ -45,6 +45,7 @@ pub(crate) struct CoordinatorLoop {
     command_receiver: Receiver<CoordinatorCommand>,
     worker_event_receiver: Receiver<WorkerEvent>,
     shutdown_flag: Arc<AtomicBool>,
+    self_window_active_flag: Arc<AtomicBool>,
     key_capture: Arc<KeyCaptureState>,
 }
 
@@ -91,6 +92,7 @@ impl CoordinatorLoop {
             command_receiver,
             worker_event_receiver,
             shutdown_flag: config.shutdown_flag,
+            self_window_active_flag: config.self_window_active_flag,
             key_capture,
         };
         coordinator.apply_sync_scripts(config.initial_scripts);
@@ -494,12 +496,17 @@ impl CoordinatorLoop {
     }
 
     fn reconcile_all_scripts(&mut self) {
+        let is_self_window_active = self.self_window_active_flag.load(Ordering::Acquire);
+        self.telemetry
+            .set_paused_for_self_window(is_self_window_active);
+
         let scripts_snapshot = self.scripts.clone();
         let mut selected_game_intercept: Option<(String, TriggerInterceptSpec)> = None;
         let mut global_intercept: Option<(String, TriggerInterceptSpec)> = None;
 
         for script in &scripts_snapshot {
-            let Some(intercept_spec) = self.reconcile_single_script(script) else {
+            let Some(intercept_spec) = self.reconcile_single_script(script, is_self_window_active)
+            else {
                 continue;
             };
             if script.target_scope.is_global() {
@@ -511,13 +518,21 @@ impl CoordinatorLoop {
             }
         }
 
-        let chosen = selected_game_intercept.or(global_intercept);
+        let chosen = if is_self_window_active {
+            None
+        } else {
+            selected_game_intercept.or(global_intercept)
+        };
         let desired_spec = chosen.as_ref().map(|(_, spec)| *spec);
         let owner_id = chosen.map(|(script_id, _)| script_id);
         self.apply_trigger_intercept(desired_spec, owner_id.as_deref());
     }
 
-    fn reconcile_single_script(&mut self, script: &ScriptDocument) -> Option<TriggerInterceptSpec> {
+    fn reconcile_single_script(
+        &mut self,
+        script: &ScriptDocument,
+        is_self_window_active: bool,
+    ) -> Option<TriggerInterceptSpec> {
         let script_id = &script.id;
         if !script.is_enabled {
             self.supervisor.stop_worker_for_script(script_id);
@@ -550,10 +565,14 @@ impl CoordinatorLoop {
             return None;
         }
 
-        let is_focus_matched = script.target_scope.matches_focused_window(
-            self.telemetry.focused_window(),
-            self.telemetry.running_processes(),
-        );
+        let is_focus_matched = if is_self_window_active && !script.target_scope.is_global() {
+            false
+        } else {
+            script.target_scope.matches_focused_window(
+                self.telemetry.focused_window(),
+                self.telemetry.running_processes(),
+            )
+        };
         let is_armed_by_toggle = script.arm_toggle_key.is_none()
             || self
                 .arm_toggle_by_id

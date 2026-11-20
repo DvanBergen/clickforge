@@ -20,6 +20,7 @@ pub(crate) struct CoordinatorTelemetryStore {
     next_log_sequence: u64,
     emergency_stop_count: u64,
     is_emergency_stopped: bool,
+    is_paused_for_self_window: bool,
     input_status: InputSubsystemStatus,
     last_compile_result: Option<CompileResultSnapshot>,
     last_tray_state: Option<TrayRuntimeState>,
@@ -48,6 +49,7 @@ impl CoordinatorTelemetryStore {
             next_log_sequence: 1,
             emergency_stop_count: 0,
             is_emergency_stopped: false,
+            is_paused_for_self_window: false,
             input_status,
             last_compile_result: None,
             last_tray_state: None,
@@ -242,6 +244,13 @@ impl CoordinatorTelemetryStore {
         self.is_snapshot_dirty = true;
     }
 
+    pub(crate) fn set_paused_for_self_window(&mut self, is_paused: bool) {
+        if self.is_paused_for_self_window != is_paused {
+            self.is_paused_for_self_window = is_paused;
+            self.is_snapshot_dirty = true;
+        }
+    }
+
     pub(crate) fn update_intercept_flags(
         &mut self,
         is_grab_active: bool,
@@ -312,6 +321,7 @@ impl CoordinatorTelemetryStore {
             last_compile_result: self.last_compile_result.clone(),
             emergency_stop_count: self.emergency_stop_count,
             is_emergency_stopped: self.is_emergency_stopped,
+            is_paused_for_self_window: self.is_paused_for_self_window,
         };
         if let Ok(mut guard) = self.shared_snapshot.write() {
             *guard = snapshot;

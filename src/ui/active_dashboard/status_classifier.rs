@@ -11,6 +11,8 @@ use crate::ui::theme::{
 };
 
 pub(crate) const DEFAULT_UINPUT_OFFLINE_HINT: &str = "Unable to open /dev/uinput. Run 'sudo modprobe uinput' or 'sudo scripts/install_udev_rules.sh', then restart ClickForge.";
+pub(crate) const SELF_WINDOW_PAUSE_NOTE: &str =
+    "Paused automatically while pointer or focus is inside ClickForge.";
 pub(crate) const MAX_FOCUSED_TITLE_CHARS: usize = 42;
 const MAX_ERROR_DETAIL_CHARS: usize = 160;
 
@@ -209,10 +211,7 @@ fn classify_enabled_script_status(
             "WAITING FOR GAME",
             "WAIT GAME",
             PALETTE_WARNING,
-            format!(
-                "Paused until '{}' is the focused window.",
-                resolve_target_display_name(script)
-            ),
+            build_waiting_for_game_explanation(script, snapshot.is_paused_for_self_window),
             true,
         ),
         ScriptExecutionPhase::Disabled => {
@@ -232,10 +231,7 @@ fn classify_enabled_script_status(
                     "WAITING FOR GAME",
                     "WAIT GAME",
                     PALETTE_WARNING,
-                    format!(
-                        "Paused until '{}' is the focused window.",
-                        resolve_target_display_name(script)
-                    ),
+                    build_waiting_for_game_explanation(script, snapshot.is_paused_for_self_window),
                     true,
                 );
             }
@@ -345,11 +341,20 @@ pub(crate) fn classify_global_engine_state(
     }
 
     if counts.waiting_count > 0 {
-        let subline = match focused_label {
-            Some(window_name) => format!(
-                "Focused window '{window_name}' does not match any enabled game target. Alt-Tab into your game to activate."
-            ),
-            None => "No game target is focused. Alt-Tab into your game to activate.".to_string(),
+        let has_selected_game = enabled_scripts
+            .iter()
+            .any(|script| !script.target_scope.is_global());
+        let subline = if snapshot.is_paused_for_self_window && has_selected_game {
+            SELF_WINDOW_PAUSE_NOTE.to_string()
+        } else {
+            match focused_label {
+                Some(window_name) => format!(
+                    "Focused window '{window_name}' does not match any enabled game target. Alt-Tab into your game to activate."
+                ),
+                None => {
+                    "No game target is focused. Alt-Tab into your game to activate.".to_string()
+                }
+            }
         };
         return GlobalEngineSummary {
             headline: "WAITING FOR TARGET GAME",
@@ -491,6 +496,19 @@ fn describe_trigger_action(trigger: &TriggerBlock) -> String {
         TriggerBlock::OnInputPressed { .. } => format!("Press {chord_label} to run once"),
         TriggerBlock::LoopWhileActive => "Looping continuously while focused".to_string(),
     }
+}
+
+fn build_waiting_for_game_explanation(
+    script: &ScriptDocument,
+    is_paused_for_self_window: bool,
+) -> String {
+    let target_name = resolve_target_display_name(script);
+    if is_paused_for_self_window {
+        return format!(
+            "Standing down while ClickForge is active; resumes when returning to '{target_name}'."
+        );
+    }
+    format!("Paused until '{target_name}' is the focused window.")
 }
 
 fn resolve_target_display_name(script: &ScriptDocument) -> &str {
@@ -679,5 +697,28 @@ mod tests {
         let valid_report = inspect_script_validation(&script);
         let off_info = classify_script_live_status(&script, &valid_report, &snapshot);
         assert_eq!(off_info.card_label, "OFF");
+    }
+
+    #[test]
+    fn hero_subline_reports_self_window_pause_for_enabled_selected_game_script() {
+        let mut script = make_valid_enabled_script();
+        script.target_scope = TargetScope::SelectedGame(GameTargetRule {
+            display_name: "Here Comes the Horde".to_string(),
+            match_mode: TargetMatchMode::PersistentAppAndTitle,
+            window_title_contains: Some("Here Comes the Horde".to_string()),
+            ..GameTargetRule::default()
+        });
+        let mut waiting_status = ScriptRuntimeStatus::disabled(&script.id);
+        waiting_status.phase = ScriptExecutionPhase::WaitingForFocus;
+        let mut snapshot = make_snapshot_with_status(waiting_status, false, true);
+        snapshot.is_paused_for_self_window = true;
+
+        let summary = classify_global_engine_state(&[script.clone()], &snapshot);
+        assert_eq!(summary.headline, "WAITING FOR TARGET GAME");
+        assert_eq!(summary.subline, SELF_WINDOW_PAUSE_NOTE);
+
+        let validation = inspect_script_validation(&script);
+        let card_info = classify_script_live_status(&script, &validation, &snapshot);
+        assert!(card_info.explanation.contains("ClickForge is active"));
     }
 }

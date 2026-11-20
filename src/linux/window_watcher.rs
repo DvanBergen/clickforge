@@ -1,34 +1,33 @@
+mod compositor_queries;
+
 use std::env;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
 use tracing::{debug, warn};
 
-use crate::linux::niri_ipc::{self, NIRI_COMPOSITOR_NAME, NiriEventStream, NiriStreamEvent};
+use crate::linux::niri_ipc::{
+    self, NIRI_COMPOSITOR_NAME, NiriEventStream, NiriStreamEvent, NiriWorkspaceState,
+};
 use crate::linux::process_scanner;
 use crate::models::target::{ActiveWindowSnapshot, RunningProcessEntry};
 
+use compositor_queries::{
+    HYPRLAND_COMPOSITOR_NAME, SWAY_COMPOSITOR_NAME, X11_COMPOSITOR_NAME, query_hyprland_windows,
+    query_sway_windows, query_x11_active_window,
+};
+
 const FOCUS_EVENT_CHANNEL_CAPACITY: usize = 64;
-const MAX_TRACKED_WINDOWS: usize = 512;
+pub(super) const MAX_TRACKED_WINDOWS: usize = 512;
+const MAX_TRACKED_WORKSPACES: usize = 64;
 const PROCESS_REFRESH_INTERVAL_MS: u64 = 2_000;
+const NIRI_FOCUS_SYNC_INTERVAL_MS: u64 = 1_000;
 const FALLBACK_POLL_INTERVAL_MS: u64 = 250;
 const RECONNECT_BACKOFF_MS: u64 = 1_000;
-const COMPOSITOR_SOCKET_TIMEOUT_MS: u64 = 1_000;
-const MAX_SWAY_IPC_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SWAY_TREE_DEPTH: usize = 64;
-const SWAY_IPC_MAGIC: &[u8; 6] = b"i3-ipc";
-const SWAY_IPC_GET_TREE_TYPE: u32 = 4;
-const HYPRLAND_COMPOSITOR_NAME: &str = "hyprland";
-const SWAY_COMPOSITOR_NAME: &str = "sway";
-const X11_COMPOSITOR_NAME: &str = "x11";
 const UNKNOWN_COMPOSITOR_NAME: &str = "unknown";
 
 #[derive(Debug, Clone)]
@@ -56,6 +55,7 @@ impl CompositorBackend {
 struct WatcherSharedState {
     focused_window: Option<ActiveWindowSnapshot>,
     open_windows: Vec<ActiveWindowSnapshot>,
+    workspaces: Vec<NiriWorkspaceState>,
     running_processes: Vec<RunningProcessEntry>,
 }
 
@@ -166,7 +166,9 @@ impl WindowWatcher {
 
     fn run_niri_event_loop(&self, socket_path: &str) {
         let process_refresh_interval = Duration::from_millis(PROCESS_REFRESH_INTERVAL_MS);
+        let focus_sync_interval = Duration::from_millis(NIRI_FOCUS_SYNC_INTERVAL_MS);
         let mut last_process_refresh = Instant::now();
+        let mut last_focus_sync = Instant::now();
 
         while !self.shutdown_flag.load(Ordering::Acquire) {
             let mut event_stream = match NiriEventStream::connect(socket_path) {
@@ -183,6 +185,10 @@ impl WindowWatcher {
                     self.refresh_processes_only();
                     last_process_refresh = Instant::now();
                 }
+                if last_focus_sync.elapsed() >= focus_sync_interval {
+                    self.reconcile_niri_focused_window(socket_path);
+                    last_focus_sync = Instant::now();
+                }
 
                 match event_stream.read_next_event() {
                     Ok(Some(stream_event)) => self.apply_niri_stream_event(stream_event),
@@ -194,6 +200,25 @@ impl WindowWatcher {
                 }
             }
         }
+    }
+
+    fn reconcile_niri_focused_window(&self, socket_path: &str) {
+        let Ok(live_focused_window) = niri_ipc::query_focused_window(socket_path) else {
+            return;
+        };
+        let live_window_id = live_focused_window
+            .as_ref()
+            .and_then(|window| window.window_id);
+        let cached_window_id = self
+            .snapshot_focused_window()
+            .and_then(|window| window.window_id);
+        if live_window_id == cached_window_id {
+            return;
+        }
+        debug!(
+            "niri focused window drifted (cached={cached_window_id:?}, live={live_window_id:?}); resyncing"
+        );
+        self.refresh_windows_only();
     }
 
     fn run_polling_loop(&self) {
@@ -258,20 +283,29 @@ impl WindowWatcher {
             return;
         }
 
-        let focus_update = {
+        let (focus_update, needs_socket_resync) = {
             let mut state_guard = self
                 .shared_state
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let previous_focused = state_guard.focused_window.clone();
-            apply_niri_event_to_state(&mut state_guard, stream_event);
-            compute_focus_change_notification(
-                previous_focused.as_ref(),
-                state_guard.focused_window.as_ref(),
-                NIRI_COMPOSITOR_NAME,
-            )
+            let needs_resync = apply_niri_event_to_state(&mut state_guard, stream_event);
+            let change_notification = if needs_resync {
+                None
+            } else {
+                compute_focus_change_notification(
+                    previous_focused.as_ref(),
+                    state_guard.focused_window.as_ref(),
+                    NIRI_COMPOSITOR_NAME,
+                )
+            };
+            (change_notification, needs_resync)
         };
 
+        if needs_socket_resync {
+            self.refresh_windows_only();
+            return;
+        }
         if let Some(changed_snapshot) = focus_update {
             self.emit_focus_snapshot(changed_snapshot);
         }
@@ -292,45 +326,32 @@ impl WindowWatcher {
     }
 }
 
-fn apply_niri_event_to_state(state: &mut WatcherSharedState, stream_event: NiriStreamEvent) {
+fn apply_niri_event_to_state(
+    state: &mut WatcherSharedState,
+    stream_event: NiriStreamEvent,
+) -> bool {
     match stream_event {
         NiriStreamEvent::WindowsChanged(mut windows) => {
             windows.truncate(MAX_TRACKED_WINDOWS);
             enrich_windows_with_processes(&mut windows, &state.running_processes);
             state.focused_window = windows.iter().find(|window| window.is_focused).cloned();
             state.open_windows = windows;
+            false
         }
         NiriStreamEvent::WindowOpenedOrChanged(mut updated_window) => {
             enrich_single_window_with_processes(&mut updated_window, &state.running_processes);
-            if updated_window.is_focused {
-                for existing_window in &mut state.open_windows {
-                    existing_window.is_focused =
-                        existing_window.window_id == updated_window.window_id;
-                }
-            }
-            if let Some(existing) = state
-                .open_windows
-                .iter_mut()
-                .find(|window| window.window_id == updated_window.window_id)
-            {
-                *existing = updated_window.clone();
-            } else if state.open_windows.len() < MAX_TRACKED_WINDOWS {
-                state.open_windows.push(updated_window.clone());
-            }
-            if updated_window.is_focused {
-                state.focused_window = Some(updated_window);
-            } else if state
-                .focused_window
-                .as_ref()
-                .is_some_and(|focused| focused.window_id == updated_window.window_id)
-            {
-                state.focused_window = None;
-            }
+            apply_window_opened_or_changed(state, updated_window);
+            false
         }
         NiriStreamEvent::WindowClosed { window_id } => {
             state
                 .open_windows
                 .retain(|window| window.window_id != Some(window_id));
+            for workspace in &mut state.workspaces {
+                if workspace.active_window_id == Some(window_id) {
+                    workspace.active_window_id = None;
+                }
+            }
             if state
                 .focused_window
                 .as_ref()
@@ -338,21 +359,137 @@ fn apply_niri_event_to_state(state: &mut WatcherSharedState, stream_event: NiriS
             {
                 state.focused_window = None;
             }
+            false
         }
         NiriStreamEvent::WindowFocusChanged { focused_window_id } => {
-            let mut next_focused = None;
-            for window in &mut state.open_windows {
-                let is_now_focused =
-                    focused_window_id.is_some() && window.window_id == focused_window_id;
-                window.is_focused = is_now_focused;
-                if is_now_focused {
-                    next_focused = Some(window.clone());
-                }
-            }
-            state.focused_window = next_focused;
+            apply_focused_window_id(state, focused_window_id)
         }
-        NiriStreamEvent::Ignored => {}
+        NiriStreamEvent::WorkspacesChanged(mut workspaces) => {
+            workspaces.truncate(MAX_TRACKED_WORKSPACES);
+            let focused_active_window_id = workspaces
+                .iter()
+                .find(|workspace| workspace.is_focused)
+                .map(|workspace| workspace.active_window_id);
+            state.workspaces = workspaces;
+            if let Some(active_window_id) = focused_active_window_id {
+                return apply_focused_window_id(state, active_window_id);
+            }
+            false
+        }
+        NiriStreamEvent::WorkspaceActivated {
+            workspace_id,
+            is_focused,
+        } => apply_workspace_activated(state, workspace_id, is_focused),
+        NiriStreamEvent::WorkspaceActiveWindowChanged {
+            workspace_id,
+            active_window_id,
+        } => apply_workspace_active_window_changed(state, workspace_id, active_window_id),
+        NiriStreamEvent::Ignored => false,
     }
+}
+
+fn apply_window_opened_or_changed(
+    state: &mut WatcherSharedState,
+    updated_window: ActiveWindowSnapshot,
+) {
+    if updated_window.is_focused {
+        for existing_window in &mut state.open_windows {
+            existing_window.is_focused = existing_window.window_id == updated_window.window_id;
+        }
+    }
+    if let Some(existing) = state
+        .open_windows
+        .iter_mut()
+        .find(|window| window.window_id == updated_window.window_id)
+    {
+        *existing = updated_window.clone();
+    } else if state.open_windows.len() < MAX_TRACKED_WINDOWS {
+        state.open_windows.push(updated_window.clone());
+    }
+    if updated_window.is_focused {
+        state.focused_window = Some(updated_window);
+    } else if state
+        .focused_window
+        .as_ref()
+        .is_some_and(|focused| focused.window_id == updated_window.window_id)
+    {
+        state.focused_window = None;
+    }
+}
+
+fn apply_workspace_activated(
+    state: &mut WatcherSharedState,
+    workspace_id: u64,
+    is_focused: bool,
+) -> bool {
+    if !is_focused {
+        return false;
+    }
+    let mut activated_window_id: Option<Option<u64>> = None;
+    for workspace in &mut state.workspaces {
+        let is_target_workspace = workspace.workspace_id == workspace_id;
+        workspace.is_focused = is_target_workspace;
+        if is_target_workspace {
+            activated_window_id = Some(workspace.active_window_id);
+        }
+    }
+    let Some(target_window_id) = activated_window_id else {
+        return true;
+    };
+    apply_focused_window_id(state, target_window_id)
+}
+
+fn apply_workspace_active_window_changed(
+    state: &mut WatcherSharedState,
+    workspace_id: u64,
+    active_window_id: Option<u64>,
+) -> bool {
+    let mut did_find_workspace = false;
+    let mut is_focused_workspace = false;
+    for workspace in &mut state.workspaces {
+        if workspace.workspace_id == workspace_id {
+            workspace.active_window_id = active_window_id;
+            is_focused_workspace = workspace.is_focused;
+            did_find_workspace = true;
+            break;
+        }
+    }
+    if !did_find_workspace {
+        return true;
+    }
+    if is_focused_workspace {
+        return apply_focused_window_id(state, active_window_id);
+    }
+    false
+}
+
+fn apply_focused_window_id(state: &mut WatcherSharedState, target_window_id: Option<u64>) -> bool {
+    let Some(expected_window_id) = target_window_id else {
+        for window in &mut state.open_windows {
+            window.is_focused = false;
+        }
+        state.focused_window = None;
+        return false;
+    };
+
+    let has_matching_window = state
+        .open_windows
+        .iter()
+        .any(|window| window.window_id == Some(expected_window_id));
+    if !has_matching_window {
+        return true;
+    }
+
+    let mut matched_window = None;
+    for window in &mut state.open_windows {
+        let is_now_focused = window.window_id == Some(expected_window_id);
+        window.is_focused = is_now_focused;
+        if is_now_focused {
+            matched_window = Some(window.clone());
+        }
+    }
+    state.focused_window = matched_window;
+    false
 }
 
 fn compute_focus_change_notification(
@@ -484,269 +621,5 @@ fn query_niri_windows(
     (open_windows, focused_window)
 }
 
-fn query_hyprland_windows(
-    socket_path: &Path,
-) -> (Vec<ActiveWindowSnapshot>, Option<ActiveWindowSnapshot>) {
-    let active_address = send_hyprland_command(socket_path, "j/activewindow")
-        .and_then(|json_text| serde_json::from_str::<Value>(&json_text).ok())
-        .and_then(|value| value.get("address")?.as_str().map(ToString::to_string));
-
-    let Some(clients_json) = send_hyprland_command(socket_path, "j/clients") else {
-        return (Vec::new(), None);
-    };
-    let Ok(Value::Array(client_entries)) = serde_json::from_str::<Value>(&clients_json) else {
-        return (Vec::new(), None);
-    };
-
-    let mut open_windows = Vec::with_capacity(client_entries.len().min(MAX_TRACKED_WINDOWS));
-    let mut focused_window = None;
-
-    for client_value in client_entries.into_iter().take(MAX_TRACKED_WINDOWS) {
-        let address_text = client_value
-            .get("address")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let is_focused = active_address
-            .as_deref()
-            .is_some_and(|focused_address| focused_address == address_text);
-        let parsed_id = u64::from_str_radix(address_text.trim_start_matches("0x"), 16).ok();
-        let pid = client_value
-            .get("pid")
-            .and_then(Value::as_i64)
-            .and_then(|raw_pid| u32::try_from(raw_pid).ok());
-        let snapshot = ActiveWindowSnapshot {
-            window_id: parsed_id,
-            title: client_value
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            app_id: client_value
-                .get("class")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            pid,
-            is_focused,
-            compositor_name: HYPRLAND_COMPOSITOR_NAME.to_string(),
-        };
-        if is_focused {
-            focused_window = Some(snapshot.clone());
-        }
-        open_windows.push(snapshot);
-    }
-
-    (open_windows, focused_window)
-}
-
-fn send_hyprland_command(socket_path: &Path, command_text: &str) -> Option<String> {
-    let mut stream = UnixStream::connect(socket_path).ok()?;
-    let timeout = Duration::from_millis(COMPOSITOR_SOCKET_TIMEOUT_MS);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    stream.write_all(command_text.as_bytes()).ok()?;
-
-    let mut response_bytes = Vec::new();
-    let max_bytes = u64::try_from(MAX_SWAY_IPC_PAYLOAD_BYTES).unwrap_or(u64::MAX);
-    stream
-        .take(max_bytes)
-        .read_to_end(&mut response_bytes)
-        .ok()?;
-    Some(String::from_utf8_lossy(&response_bytes).to_string())
-}
-
-fn query_sway_windows(
-    socket_path: &str,
-) -> (Vec<ActiveWindowSnapshot>, Option<ActiveWindowSnapshot>) {
-    let Some(tree_json) = query_sway_tree_json(socket_path) else {
-        return (Vec::new(), None);
-    };
-    let Ok(root_node) = serde_json::from_str::<Value>(&tree_json) else {
-        return (Vec::new(), None);
-    };
-    let mut open_windows = Vec::new();
-    let mut focused_window = None;
-    collect_sway_nodes(&root_node, 0, &mut open_windows, &mut focused_window);
-    (open_windows, focused_window)
-}
-
-fn query_sway_tree_json(socket_path: &str) -> Option<String> {
-    let mut stream = UnixStream::connect(socket_path).ok()?;
-    let timeout = Duration::from_millis(COMPOSITOR_SOCKET_TIMEOUT_MS);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
-    let mut request_header = [0u8; 14];
-    request_header[0..6].copy_from_slice(SWAY_IPC_MAGIC);
-    request_header[6..10].copy_from_slice(&0u32.to_le_bytes());
-    request_header[10..14].copy_from_slice(&SWAY_IPC_GET_TREE_TYPE.to_le_bytes());
-    stream.write_all(&request_header).ok()?;
-
-    let mut response_header = [0u8; 14];
-    stream.read_exact(&mut response_header).ok()?;
-    if &response_header[0..6] != SWAY_IPC_MAGIC {
-        return None;
-    }
-    let payload_length_bytes = u32::from_le_bytes([
-        response_header[6],
-        response_header[7],
-        response_header[8],
-        response_header[9],
-    ]) as usize;
-    if payload_length_bytes > MAX_SWAY_IPC_PAYLOAD_BYTES {
-        return None;
-    }
-
-    let mut payload_bytes = vec![0u8; payload_length_bytes];
-    stream.read_exact(&mut payload_bytes).ok()?;
-    Some(String::from_utf8_lossy(&payload_bytes).to_string())
-}
-
-fn collect_sway_nodes(
-    node_value: &Value,
-    recursion_depth: usize,
-    open_windows: &mut Vec<ActiveWindowSnapshot>,
-    focused_window: &mut Option<ActiveWindowSnapshot>,
-) {
-    if recursion_depth >= MAX_SWAY_TREE_DEPTH || open_windows.len() >= MAX_TRACKED_WINDOWS {
-        return;
-    }
-    let node_type = node_value
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let pid = node_value
-        .get("pid")
-        .and_then(Value::as_i64)
-        .and_then(|raw_pid| u32::try_from(raw_pid).ok());
-    let has_window_identity = (node_type == "con" || node_type == "floating_con") && pid.is_some();
-
-    if has_window_identity {
-        let app_id = node_value
-            .get("app_id")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                node_value
-                    .get("window_properties")
-                    .and_then(|properties| properties.get("class"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or_default()
-            .to_string();
-        let title = node_value
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let is_focused = node_value
-            .get("focused")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let snapshot = ActiveWindowSnapshot {
-            window_id: node_value.get("id").and_then(Value::as_u64),
-            title,
-            app_id,
-            pid,
-            is_focused,
-            compositor_name: SWAY_COMPOSITOR_NAME.to_string(),
-        };
-        if is_focused {
-            *focused_window = Some(snapshot.clone());
-        }
-        open_windows.push(snapshot);
-    }
-
-    let next_depth = recursion_depth.saturating_add(1);
-    for array_key in ["nodes", "floating_nodes"] {
-        if let Some(Value::Array(children)) = node_value.get(array_key) {
-            for child_node in children {
-                collect_sway_nodes(child_node, next_depth, open_windows, focused_window);
-            }
-        }
-    }
-}
-
-fn query_x11_active_window() -> (Vec<ActiveWindowSnapshot>, Option<ActiveWindowSnapshot>) {
-    let Ok(root_output) = Command::new("xprop")
-        .args(["-root", "_NET_ACTIVE_WINDOW"])
-        .output()
-    else {
-        return (Vec::new(), None);
-    };
-    if !root_output.status.success() {
-        return (Vec::new(), None);
-    }
-    let root_stdout = String::from_utf8_lossy(&root_output.stdout);
-    let Some(active_window_hex) = parse_xprop_active_window_id(&root_stdout) else {
-        return (Vec::new(), None);
-    };
-
-    let Ok(detail_output) = Command::new("xprop")
-        .args([
-            "-id",
-            &active_window_hex,
-            "_NET_WM_NAME",
-            "WM_NAME",
-            "WM_CLASS",
-            "_NET_WM_PID",
-        ])
-        .output()
-    else {
-        return (Vec::new(), None);
-    };
-    if !detail_output.status.success() {
-        return (Vec::new(), None);
-    }
-
-    let detail_stdout = String::from_utf8_lossy(&detail_output.stdout);
-    let window_id = u64::from_str_radix(active_window_hex.trim_start_matches("0x"), 16).ok();
-    let title = parse_xprop_quoted_value(&detail_stdout, "_NET_WM_NAME")
-        .or_else(|| parse_xprop_quoted_value(&detail_stdout, "WM_NAME"))
-        .unwrap_or_default();
-    let app_id = parse_xprop_quoted_value(&detail_stdout, "WM_CLASS").unwrap_or_default();
-    let pid = parse_xprop_numeric_value(&detail_stdout, "_NET_WM_PID");
-
-    let snapshot = ActiveWindowSnapshot {
-        window_id,
-        title,
-        app_id,
-        pid,
-        is_focused: true,
-        compositor_name: X11_COMPOSITOR_NAME.to_string(),
-    };
-    (vec![snapshot.clone()], Some(snapshot))
-}
-
-fn parse_xprop_active_window_id(stdout_text: &str) -> Option<String> {
-    let raw_id = stdout_text.split('#').nth(1)?.trim();
-    let hex_token = raw_id.split_whitespace().next()?;
-    if hex_token.is_empty() || hex_token == "0x0" {
-        return None;
-    }
-    Some(hex_token.to_string())
-}
-
-fn parse_xprop_quoted_value(stdout_text: &str, property_name: &str) -> Option<String> {
-    for line in stdout_text.lines() {
-        if !line.starts_with(property_name) {
-            continue;
-        }
-        let (_, value_part) = line.split_once('=')?;
-        let first_quote = value_part.find('"')?;
-        let remainder = value_part.get(first_quote.saturating_add(1)..)?;
-        let closing_quote = remainder.find('"')?;
-        return Some(remainder[..closing_quote].to_string());
-    }
-    None
-}
-
-fn parse_xprop_numeric_value(stdout_text: &str, property_name: &str) -> Option<u32> {
-    for line in stdout_text.lines() {
-        if !line.starts_with(property_name) {
-            continue;
-        }
-        let (_, value_part) = line.split_once('=')?;
-        return value_part.trim().parse::<u32>().ok();
-    }
-    None
-}
+#[cfg(test)]
+mod tests;

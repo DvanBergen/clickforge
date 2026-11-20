@@ -264,6 +264,8 @@ pub struct CoordinatorSnapshot {
     pub last_compile_result: Option<CompileResultSnapshot>,
     pub emergency_stop_count: u64,
     pub is_emergency_stopped: bool,
+    #[serde(default)]
+    pub is_paused_for_self_window: bool,
 }
 
 impl CoordinatorSnapshot {

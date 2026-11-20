@@ -22,7 +22,9 @@ use crate::ui::theme::{
 };
 
 use script_cards::render_grouped_script_sections;
-use status_classifier::{DEFAULT_UINPUT_OFFLINE_HINT, classify_global_engine_state};
+use status_classifier::{
+    DEFAULT_UINPUT_OFFLINE_HINT, SELF_WINDOW_PAUSE_NOTE, classify_global_engine_state,
+};
 
 pub(crate) use status_classifier::classify_script_live_status;
 
@@ -131,7 +133,7 @@ pub fn render_active_dashboard(
                     ui.set_width(ui.available_width());
                     render_global_status_hero_card(ui, view_model, emitted_actions);
                     ui.add_space(10.0);
-                    render_target_and_hardware_strip(ui, view_model.snapshot, emitted_actions);
+                    render_target_and_hardware_strip(ui, view_model, emitted_actions);
                     ui.add_space(16.0);
                     render_grouped_script_sections(ui, view_model, emitted_actions);
                 });
@@ -303,9 +305,16 @@ fn render_hero_action_buttons(
 
 fn render_target_and_hardware_strip(
     ui: &mut Ui,
-    snapshot: &CoordinatorSnapshot,
+    view_model: &ActiveDashboardViewModel<'_>,
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
+    let snapshot = view_model.snapshot;
+    let has_enabled_selected_game = view_model
+        .scripts
+        .iter()
+        .any(|script| script.is_enabled && !script.target_scope.is_global());
+    let should_show_self_window_guard =
+        snapshot.is_paused_for_self_window && has_enabled_selected_game;
     let is_wide_strip = ui.available_width() >= STRIP_WIDE_LAYOUT_THRESHOLD_PX;
     let max_title_chars = if is_wide_strip {
         MAX_STRIP_TITLE_CHARS_WIDE
@@ -326,6 +335,7 @@ fn render_target_and_hardware_strip(
                         ui,
                         snapshot.focused_window.as_ref(),
                         max_title_chars,
+                        should_show_self_window_guard,
                         emitted_actions,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -338,6 +348,7 @@ fn render_target_and_hardware_strip(
                         ui,
                         snapshot.focused_window.as_ref(),
                         max_title_chars,
+                        should_show_self_window_guard,
                         emitted_actions,
                     );
                 });
@@ -353,6 +364,7 @@ fn render_focused_window_row_contents(
     ui: &mut Ui,
     focused_window: Option<&ActiveWindowSnapshot>,
     max_title_chars: usize,
+    should_show_self_window_guard: bool,
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
     ui.spacing_mut().item_spacing.x = 8.0;
@@ -375,6 +387,22 @@ fn render_focused_window_row_contents(
         .clicked()
     {
         emitted_actions.push(ActiveDashboardAction::RefreshFocusedWindow);
+    }
+    if should_show_self_window_guard {
+        Frame::NONE
+            .fill(SURFACE_ELEVATED)
+            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
+            .inner_margin(Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.label(rich_semibold(
+                    "Self-Window Guard",
+                    FONT_SIZE_SMALL_PX,
+                    TEXT_MUTED,
+                ));
+            })
+            .response
+            .on_hover_text(SELF_WINDOW_PAUSE_NOTE);
     }
 }
 
