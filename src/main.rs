@@ -116,7 +116,7 @@ fn main() -> ExitCode {
     );
     let (tray_event_sender, tray_event_receiver) =
         mpsc::sync_channel::<TrayUiEvent>(MAX_TRAY_EVENT_QUEUE_CAPACITY);
-    let tray_handle = spawn_system_tray(tray_event_sender).map(Arc::new);
+    let tray_handle = spawn_system_tray(tray_event_sender, settings.theme).map(Arc::new);
 
     let window_watcher_for_provider = Arc::clone(&linux_runtime.window_watcher);
     let window_snapshot_provider = Arc::new(move || {

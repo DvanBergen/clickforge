@@ -193,6 +193,9 @@ mod tests {
         let light_theme: AppSettings = serde_json::from_str(r#"{"theme":"nature_light"}"#)?;
         assert_eq!(light_theme.theme, AppTheme::NatureLight);
 
+        let hearth_theme: AppSettings = serde_json::from_str(r#"{"theme":"autumn_hearth"}"#)?;
+        assert_eq!(hearth_theme.theme, AppTheme::AutumnHearth);
+
         let unknown_theme: AppSettings = serde_json::from_str(
             r#"{"theme":"bogus","minimize_to_tray_on_close":true,"last_selected_script_id":"script-7"}"#,
         )?;

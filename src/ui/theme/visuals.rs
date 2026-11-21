@@ -1,6 +1,9 @@
-//! egui `Style` construction for both themes and the live theme switch.
+//! egui `Style` construction for all ClickForge themes and the live theme switch.
 
-use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, Style, TextStyle, Visuals, vec2};
+use egui::{
+    CornerRadius, FontFamily, FontId, Margin, Stroke, Style, TextStyle, ThemePreference, Visuals,
+    vec2,
+};
 
 use crate::models::AppTheme;
 
@@ -24,13 +27,18 @@ const INTERACT_HEIGHT_PX: f32 = 28.0;
 const STROKE_WIDTH_PX: f32 = 1.0;
 const TEXT_CURSOR_WIDTH_PX: f32 = 2.0;
 
-/// Loads system fonts once, installs the Roast Mocha style as egui's Dark style and the
-/// Meadow Grove style as egui's Light style, then activates `initial_theme`.
+/// Loads system fonts once, installs the startup dark style (`MochaDark` or `AutumnHearth`)
+/// as egui's Dark style and `NatureLight` as egui's Light style, then activates `initial_theme`.
 pub fn apply_clickforge_themes(egui_context: &egui::Context, initial_theme: AppTheme) {
     load_system_fonts(egui_context);
+    let startup_dark_theme = if initial_theme.is_dark() {
+        initial_theme
+    } else {
+        AppTheme::MochaDark
+    };
     egui_context.set_style_of(
         egui::Theme::Dark,
-        build_style(palette_for(AppTheme::MochaDark)),
+        build_style(palette_for(startup_dark_theme)),
     );
     egui_context.set_style_of(
         egui::Theme::Light,
@@ -44,12 +52,12 @@ pub fn apply_clickforge_themes(egui_context: &egui::Context, initial_theme: AppT
 /// Call it before any panel paints in a frame so the frame uses exactly one palette.
 pub fn switch_egui_theme(egui_context: &egui::Context, next_theme: AppTheme) {
     set_active_theme(next_theme);
-    let egui_theme = if next_theme.is_dark() {
-        egui::Theme::Dark
+    if next_theme.is_dark() {
+        egui_context.set_style_of(egui::Theme::Dark, build_style(palette_for(next_theme)));
+        egui_context.set_theme(ThemePreference::Dark);
     } else {
-        egui::Theme::Light
-    };
-    egui_context.set_theme(egui_theme);
+        egui_context.set_theme(ThemePreference::Light);
+    }
 }
 
 /// Builds the complete egui `Style` (text styles, spacing, visuals) for one palette.

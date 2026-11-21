@@ -1,12 +1,13 @@
-//! ClickForge dual-theme design system.
+//! ClickForge 3-theme design system.
 //!
-//! Colors are runtime tokens read through `palette()`, which resolves to the Roast Mocha
-//! (`AppTheme::MochaDark`) or Meadow Grove (`AppTheme::NatureLight`) palette. Sizes, radii,
-//! and font roles are theme-independent constants defined here.
+//! Colors are runtime tokens read through `palette()`, which resolves to Roast Mocha
+//! (`AppTheme::MochaDark`), Meadow Grove (`AppTheme::NatureLight`), or Autumn Hearth
+//! (`AppTheme::AutumnHearth`). Sizes, radii, and font roles are theme-independent constants.
 
 mod fonts;
 mod key_mapping;
 mod palette;
+mod palette_hearth;
 mod palette_meadow;
 mod palette_mocha;
 mod surfaces;
@@ -28,6 +29,7 @@ pub use palette::{
     BlockVisualColors, CategoryPalettes, ThemePalette, active_theme, palette, palette_for,
     set_active_theme, with_alpha,
 };
+pub use palette_hearth::AUTUMN_HEARTH_PALETTE;
 pub use palette_meadow::NATURE_LIGHT_PALETTE;
 pub use palette_mocha::MOCHA_DARK_PALETTE;
 pub use surfaces::{

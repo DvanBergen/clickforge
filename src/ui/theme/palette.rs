@@ -6,11 +6,13 @@ use egui::{Color32, Shadow};
 
 use crate::models::{AppTheme, BlockCategory};
 
+use super::palette_hearth::AUTUMN_HEARTH_PALETTE;
 use super::palette_meadow::NATURE_LIGHT_PALETTE;
 use super::palette_mocha::MOCHA_DARK_PALETTE;
 
 const MOCHA_DARK_CODE: u8 = 0;
 const NATURE_LIGHT_CODE: u8 = 1;
+const AUTUMN_HEARTH_CODE: u8 = 2;
 
 const RED_CHANNEL_SHIFT_BITS: u32 = 16;
 const GREEN_CHANNEL_SHIFT_BITS: u32 = 8;
@@ -124,6 +126,7 @@ pub fn palette_for(theme: AppTheme) -> &'static ThemePalette {
     match theme {
         AppTheme::MochaDark => &MOCHA_DARK_PALETTE,
         AppTheme::NatureLight => &NATURE_LIGHT_PALETTE,
+        AppTheme::AutumnHearth => &AUTUMN_HEARTH_PALETTE,
     }
 }
 
@@ -131,6 +134,7 @@ pub fn palette_for(theme: AppTheme) -> &'static ThemePalette {
 pub fn active_theme() -> AppTheme {
     match ACTIVE_THEME_CODE.load(Ordering::Relaxed) {
         NATURE_LIGHT_CODE => AppTheme::NatureLight,
+        AUTUMN_HEARTH_CODE => AppTheme::AutumnHearth,
         _ => AppTheme::MochaDark,
     }
 }
@@ -142,6 +146,7 @@ pub fn set_active_theme(theme: AppTheme) {
     let theme_code = match theme {
         AppTheme::MochaDark => MOCHA_DARK_CODE,
         AppTheme::NatureLight => NATURE_LIGHT_CODE,
+        AppTheme::AutumnHearth => AUTUMN_HEARTH_CODE,
     };
     ACTIVE_THEME_CODE.store(theme_code, Ordering::Relaxed);
 }

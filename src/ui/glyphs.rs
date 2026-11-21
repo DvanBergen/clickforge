@@ -19,6 +19,7 @@ const MAX_STROKE_TO_SIDE_RATIO: f32 = 0.25;
 const THIN_STROKE_RATIO: f32 = 0.78;
 const HALF_RATIO: f32 = 0.5;
 const LEAF_CURVE_SEGMENT_COUNT: usize = 10;
+const FLAME_CURVE_SEGMENT_COUNT: usize = 6;
 const GAUSSIAN_SAMPLE_COUNT: usize = 14;
 const ARC_SEGMENT_COUNT: usize = 12;
 const ARROW_WING_SPREAD_RADIANS: f32 = 0.58;
@@ -32,6 +33,7 @@ type NormPoint = (f32, f32);
 pub enum GlyphKind {
     CoffeeCup,
     BotanicalLeaf,
+    HearthFlame,
     MouseClick,
     MouseHold,
     Keyboard,
@@ -56,9 +58,10 @@ pub enum GlyphKind {
 }
 
 /// Every supported `GlyphKind` in deterministic catalog order.
-pub const ALL_GLYPH_KINDS: [GlyphKind; 23] = [
+pub const ALL_GLYPH_KINDS: [GlyphKind; 24] = [
     GlyphKind::CoffeeCup,
     GlyphKind::BotanicalLeaf,
+    GlyphKind::HearthFlame,
     GlyphKind::MouseClick,
     GlyphKind::MouseHold,
     GlyphKind::Keyboard,
@@ -375,6 +378,7 @@ fn paint_kind_onto_canvas(canvas: &mut GlyphCanvas<'_>, kind: GlyphKind) {
             canvas.segments(&[((0.26, 0.76), (0.72, 0.28))], true);
             canvas.segments(&[((0.14, 0.88), (0.26, 0.76))], false);
         }
+        GlyphKind::HearthFlame => build_hearth_flame(canvas),
         GlyphKind::MouseClick => {
             canvas.rect_outline([0.24, 0.10, 0.76, 0.90], canvas.radius_u8(0.25, 3, 12));
             canvas.segments(
@@ -515,17 +519,18 @@ fn paint_kind_onto_canvas(canvas: &mut GlyphCanvas<'_>, kind: GlyphKind) {
     }
 }
 
+fn evaluate_quadratic_bezier(start: Pos2, control: Pos2, end: Pos2, ratio: f32) -> Pos2 {
+    let inverse = 1.0 - ratio;
+    let pos_x_px =
+        inverse * inverse * start.x + 2.0 * inverse * ratio * control.x + ratio * ratio * end.x;
+    let pos_y_px =
+        inverse * inverse * start.y + 2.0 * inverse * ratio * control.y + ratio * ratio * end.y;
+    pos2(pos_x_px, pos_y_px)
+}
+
 fn build_leaf_contour_points(canvas: &GlyphCanvas<'_>) -> Vec<Pos2> {
     let base = canvas.point(0.24, 0.78);
     let tip = canvas.point(0.84, 0.16);
-    let eval_quad = |start: Pos2, control: Pos2, end: Pos2, ratio: f32| -> Pos2 {
-        let inverse = 1.0 - ratio;
-        let pos_x_px =
-            inverse * inverse * start.x + 2.0 * inverse * ratio * control.x + ratio * ratio * end.x;
-        let pos_y_px =
-            inverse * inverse * start.y + 2.0 * inverse * ratio * control.y + ratio * ratio * end.y;
-        pos2(pos_x_px, pos_y_px)
-    };
     let mut contour = Vec::with_capacity(LEAF_CURVE_SEGMENT_COUNT * 2);
     for (start, control, end) in [
         (base, canvas.point(0.20, 0.24), tip),
@@ -533,10 +538,33 @@ fn build_leaf_contour_points(canvas: &GlyphCanvas<'_>) -> Vec<Pos2> {
     ] {
         for step_index in 0..LEAF_CURVE_SEGMENT_COUNT {
             let sample_ratio = step_index as f32 / LEAF_CURVE_SEGMENT_COUNT as f32;
-            contour.push(eval_quad(start, control, end, sample_ratio));
+            contour.push(evaluate_quadratic_bezier(start, control, end, sample_ratio));
         }
     }
     contour
+}
+
+fn build_hearth_flame(canvas: &mut GlyphCanvas<'_>) {
+    let apex = canvas.point(0.50, 0.12);
+    let right_waist = canvas.point(0.80, 0.58);
+    let base_center = canvas.point(0.50, 0.88);
+    let left_waist = canvas.point(0.20, 0.58);
+    let flame_arcs = [
+        (apex, canvas.point(0.74, 0.34), right_waist),
+        (right_waist, canvas.point(0.82, 0.86), base_center),
+        (base_center, canvas.point(0.18, 0.86), left_waist),
+        (left_waist, canvas.point(0.26, 0.34), apex),
+    ];
+    let mut contour = Vec::with_capacity(FLAME_CURVE_SEGMENT_COUNT * flame_arcs.len());
+    for (start, control, end) in flame_arcs {
+        for step_index in 0..FLAME_CURVE_SEGMENT_COUNT {
+            let sample_ratio = step_index as f32 / FLAME_CURVE_SEGMENT_COUNT as f32;
+            contour.push(evaluate_quadratic_bezier(start, control, end, sample_ratio));
+        }
+    }
+    let stroke = canvas.stroke(false);
+    canvas.shapes.push(Shape::closed_line(contour, stroke));
+    canvas.polygon(&[(0.50, 0.44), (0.62, 0.65), (0.50, 0.78), (0.38, 0.65)]);
 }
 
 fn build_gaussian_wave(canvas: &mut GlyphCanvas<'_>) {

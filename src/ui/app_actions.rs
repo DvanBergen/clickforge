@@ -189,10 +189,12 @@ impl ClickForgeWorkbenchApp {
         }
     }
 
-    /// Queues a switch to the opposite theme; `apply_pending_theme` applies it before the sidebar paints.
+    /// Queues a switch to the next theme in the 3-theme cycle and announces it via toast.
     pub(crate) fn queue_theme_toggle(&mut self) {
         let current_theme = self.pending_theme.unwrap_or_else(active_theme);
-        self.pending_theme = Some(current_theme.toggled());
+        let next_theme = current_theme.next_theme();
+        self.pending_theme = Some(next_theme);
+        self.show_toast(format!("Theme: {}", next_theme.display_label()), false);
     }
 
     pub(crate) fn apply_active_dashboard_actions(&mut self, actions: Vec<ActiveDashboardAction>) {

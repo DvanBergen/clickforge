@@ -230,6 +230,9 @@ impl ClickForgeWorkbenchApp {
         switch_egui_theme(&egui_context, next_theme);
         ui.set_style(egui_context.global_style());
         self.settings.theme = next_theme;
+        if let Some(tray_handle) = &self.tray_handle {
+            tray_handle.update_theme(next_theme);
+        }
         self.persist_settings_quietly();
         egui_context.request_repaint();
     }

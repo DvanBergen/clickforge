@@ -1,12 +1,16 @@
-//! WCAG 2.1 contrast enforcement for both theme palettes.
+//! WCAG 2.1 contrast enforcement for all ClickForge theme palettes.
 //!
 //! Rust port of the design blueprint's contrast script, so every palette edit is checked in CI.
 
 use egui::Color32;
 
-use super::palette::{BlockVisualColors, ThemePalette};
+use crate::models::AppTheme;
+
+use super::palette::{BlockVisualColors, ThemePalette, active_theme, palette_for};
+use super::palette_hearth::AUTUMN_HEARTH_PALETTE;
 use super::palette_meadow::NATURE_LIGHT_PALETTE;
 use super::palette_mocha::MOCHA_DARK_PALETTE;
+use super::visuals::{apply_clickforge_themes, switch_egui_theme};
 
 /// WCAG 2.1 AA minimum for normal text.
 const MIN_TEXT_CONTRAST_RATIO: f64 = 4.5;
@@ -343,9 +347,10 @@ fn nature_light_palette_meets_every_wcag_pair() {
     assert_eq!(audit.checked_pair_count, 113);
 }
 
-#[test]
-fn mocha_dark_neutrals_have_zero_cool_cast() {
-    let theme_palette = &MOCHA_DARK_PALETTE;
+fn assert_warm_neutrals_have_zero_cool_cast(
+    theme_name: &'static str,
+    theme_palette: &ThemePalette,
+) {
     let neutrals = [
         ("bg_canvas", theme_palette.bg_canvas),
         ("surface_panel", theme_palette.surface_panel),
@@ -363,9 +368,34 @@ fn mocha_dark_neutrals_have_zero_cool_cast() {
     for (neutral_name, neutral_color) in neutrals {
         assert!(
             neutral_color.r() >= neutral_color.g() && neutral_color.g() >= neutral_color.b(),
-            "Roast Mocha neutral {neutral_name} {neutral_color:?} must satisfy R >= G >= B"
+            "{theme_name} neutral {neutral_name} {neutral_color:?} must satisfy R >= G >= B"
         );
     }
+}
+
+#[test]
+fn autumn_hearth_palette_meets_every_wcag_pair() {
+    let audit = audit_theme("Autumn Hearth", &AUTUMN_HEARTH_PALETTE);
+    assert_audit_passes(&audit);
+    assert_eq!(audit.checked_pair_count, 113);
+    let solid_accent_ratio = contrast_ratio(
+        AUTUMN_HEARTH_PALETTE.accent_ink_on_solid,
+        AUTUMN_HEARTH_PALETTE.accent_primary,
+    );
+    assert!(
+        solid_accent_ratio >= 5.5,
+        "Autumn Hearth accent_ink_on_solid on accent_primary is {solid_accent_ratio:.2}:1, needs >= 5.5:1"
+    );
+}
+
+#[test]
+fn mocha_dark_neutrals_have_zero_cool_cast() {
+    assert_warm_neutrals_have_zero_cool_cast("Roast Mocha", &MOCHA_DARK_PALETTE);
+}
+
+#[test]
+fn autumn_hearth_neutrals_have_zero_cool_cast() {
+    assert_warm_neutrals_have_zero_cool_cast("Autumn Hearth", &AUTUMN_HEARTH_PALETTE);
 }
 
 #[test]
@@ -373,5 +403,40 @@ fn palettes_declare_matching_dark_mode_flags() {
     const {
         assert!(MOCHA_DARK_PALETTE.is_dark);
         assert!(!NATURE_LIGHT_PALETTE.is_dark);
+        assert!(AUTUMN_HEARTH_PALETTE.is_dark);
     }
+}
+
+#[test]
+fn switch_egui_theme_updates_active_palette_and_dark_style_for_all_three_themes() {
+    let egui_context = egui::Context::default();
+    apply_clickforge_themes(&egui_context, AppTheme::AutumnHearth);
+    assert_eq!(active_theme(), AppTheme::AutumnHearth);
+    assert_eq!(
+        egui_context.global_style().visuals.panel_fill,
+        palette_for(AppTheme::AutumnHearth).surface_panel
+    );
+
+    switch_egui_theme(&egui_context, AppTheme::NatureLight);
+    assert_eq!(active_theme(), AppTheme::NatureLight);
+    assert_eq!(
+        egui_context.global_style().visuals.panel_fill,
+        palette_for(AppTheme::NatureLight).surface_panel
+    );
+
+    switch_egui_theme(&egui_context, AppTheme::MochaDark);
+    assert_eq!(active_theme(), AppTheme::MochaDark);
+    assert_eq!(
+        egui_context.global_style().visuals.panel_fill,
+        palette_for(AppTheme::MochaDark).surface_panel
+    );
+
+    switch_egui_theme(&egui_context, AppTheme::AutumnHearth);
+    assert_eq!(active_theme(), AppTheme::AutumnHearth);
+    assert_eq!(
+        egui_context.global_style().visuals.panel_fill,
+        palette_for(AppTheme::AutumnHearth).surface_panel
+    );
+
+    switch_egui_theme(&egui_context, AppTheme::MochaDark);
 }
