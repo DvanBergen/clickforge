@@ -171,3 +171,7 @@ When present on the host, the script runs `desktop-file-validate`, `update-deskt
 - Rotated script backups (capped at `10` per script): `~/.config/clickforge/backups/`
 - Application settings: `~/.config/clickforge/settings.json`
 - Pre-warmed Rust script build cache: `~/.local/share/clickforge/script_build_cache/`
+
+## License
+
+Licensed under the [MIT License](LICENSE). You may freely use, modify, and redistribute this project with attribution to Danny van Bergen and the [ClickForge](https://github.com/DvanBergen/clickforge) repository.

@@ -3,6 +3,9 @@ name = "clickforge_sdk"
 version = "0.1.0"
 edition = "2024"
 description = "Shared input types, Gaussian timing, and Unix IPC client SDK for ClickForge scripts"
+authors = ["Danny van Bergen"]
+license = "MIT"
+repository = "https://github.com/DvanBergen/clickforge"
 
 [dependencies]
 rand = "0.10.4"

@@ -7,6 +7,9 @@ name = "clickforge"
 version = "0.1.0"
 edition = "2024"
 description = "Linux-native automated input workbench with visual blocks and isolated Rust scripting"
+authors = ["Danny van Bergen"]
+license = "MIT"
+repository = "https://github.com/DvanBergen/clickforge"
 
 [dependencies]
 clickforge_sdk = { path = "crates/clickforge_sdk" }
