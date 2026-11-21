@@ -10,12 +10,14 @@ use crate::models::{
     ActiveWindowSnapshot, CoordinatorSnapshot, CustomBlockDefinition, InputSubsystemStatus,
     ScriptDocument, ScriptRuntimeStatus, TelemetryLevel, TelemetryLogEntry,
 };
+use crate::ui::glyphs::{GlyphKind, allocate_and_paint_glyph};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_SUBTLE, CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, STATUS_DANGER_TINT, STATUS_INFO_INK, STATUS_RUNNING_INK,
-    STATUS_RUNNING_TINT, SURFACE_CODE, SURFACE_ELEVATED, TEXT_MUTED, TEXT_PRIMARY,
-    font_family_semibold, rich_mono, rich_mono_bold, rich_semibold, truncate_display_text,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, font_family_semibold,
+    paint_card_top_highlight, palette, rich_mono, rich_mono_bold, rich_semibold,
+    truncate_display_text,
 };
+
+const DRAWER_HEADER_GLYPH_SIZE_PX: f32 = 13.0;
 
 const MIN_DRAWER_BODY_HEIGHT_PX: f32 = 138.0;
 const HISTOGRAM_WIDTH_RATIO: f32 = 0.36;
@@ -241,9 +243,13 @@ fn render_drawer_toggle_button(ui: &mut Ui, is_expanded: &mut bool) -> bool {
     } else {
         "Expand telemetry, Gaussian histogram, and runtime logs"
     };
-    let toggle_button = Button::new(rich_semibold(toggle_text, FONT_SIZE_SMALL_PX, TEXT_PRIMARY))
-        .fill(SURFACE_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE));
+    let toggle_button = Button::new(rich_semibold(
+        toggle_text,
+        FONT_SIZE_SMALL_PX,
+        palette().text_primary,
+    ))
+    .fill(palette().surface_elevated)
+    .stroke(Stroke::new(1.0, palette().border_subtle));
     if ui
         .add(toggle_button)
         .on_hover_text(toggle_tooltip)
@@ -269,7 +275,11 @@ fn render_header_metrics(
         .map(|status| status.total_actions_emitted)
         .unwrap_or(0);
     let metrics_text = format!("Actions: {total_actions}  |  Last: {last_delay_label}");
-    let response = ui.label(rich_mono(metrics_text, FONT_SIZE_SMALL_PX, TEXT_PRIMARY));
+    let response = ui.label(rich_mono(
+        metrics_text,
+        FONT_SIZE_SMALL_PX,
+        palette().text_primary,
+    ));
 
     if has_selected_script && last_delay_ms.is_none() {
         response.on_hover_text("No delay samples recorded for the selected script yet.");
@@ -297,7 +307,11 @@ fn render_focus_summary(
     max_focus_chars: usize,
 ) {
     let Some(window) = focused_window else {
-        ui.label(rich_mono("Focus: None", FONT_SIZE_SMALL_PX, TEXT_MUTED));
+        ui.label(rich_mono(
+            "Focus: None",
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ));
         return;
     };
     let full_title = non_empty_or(&window.title, "(untitled)");
@@ -313,7 +327,7 @@ fn render_focus_summary(
     ui.label(rich_mono(
         format!("Focus: {short_title}"),
         FONT_SIZE_SMALL_PX,
-        TEXT_MUTED,
+        palette().text_muted,
     ))
     .on_hover_text(tooltip);
 }
@@ -350,8 +364,8 @@ fn render_subsystem_badges(ui: &mut Ui, input_status: &InputSubsystemStatus) {
         paint_status_pill(
             ui,
             "GRAB",
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
+            palette().accent_tint,
+            palette().accent_primary,
             true,
             grab_tooltip,
         );
@@ -363,8 +377,8 @@ fn render_subsystem_badges(ui: &mut Ui, input_status: &InputSubsystemStatus) {
         paint_status_pill(
             ui,
             &short_name,
-            SURFACE_ELEVATED,
-            TEXT_MUTED,
+            palette().surface_elevated,
+            palette().text_muted,
             false,
             &compositor_tooltip,
         );
@@ -373,9 +387,9 @@ fn render_subsystem_badges(ui: &mut Ui, input_status: &InputSubsystemStatus) {
 
 fn render_ready_pill(ui: &mut Ui, label: &str, is_ready: bool, tooltip: &str) {
     let (fill, ink) = if is_ready {
-        (STATUS_RUNNING_TINT, STATUS_RUNNING_INK)
+        (palette().status_running_tint, palette().status_running_ink)
     } else {
-        (STATUS_DANGER_TINT, STATUS_DANGER_INK)
+        (palette().status_danger_tint, palette().status_danger_ink)
     };
     paint_status_pill(ui, label, fill, ink, true, tooltip);
 }
@@ -395,7 +409,11 @@ fn paint_status_pill(
     let dot_span_px = if has_dot { 11.0 } else { 0.0 };
     let size = vec2(14.0 + dot_span_px + galley.size().x, BADGE_HEIGHT_PX);
     let (pill_rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let border = if has_dot { ink } else { BORDER_SUBTLE };
+    let border = if has_dot {
+        ink
+    } else {
+        palette().border_subtle
+    };
     let radius = CornerRadius::same(CORNER_RADIUS_PILL_PX);
     let painter = ui.painter();
     painter.rect(
@@ -456,7 +474,7 @@ pub(super) fn render_small_button(
         is_enabled,
         Button::new(text)
             .fill(fill)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE)),
+            .stroke(Stroke::new(1.0, palette().border_subtle)),
     )
 }
 
@@ -473,21 +491,27 @@ fn render_log_viewer(
     let visible_count = visible_entries.len();
 
     ui.horizontal(|ui| {
+        allocate_and_paint_glyph(
+            ui,
+            DRAWER_HEADER_GLYPH_SIZE_PX,
+            GlyphKind::Sliders,
+            palette().text_muted,
+        );
         ui.label(rich_semibold(
             "Runtime & Compiler Logs",
             FONT_SIZE_SMALL_PX,
-            TEXT_PRIMARY,
+            palette().text_primary,
         ));
         ui.label(rich_mono(
             format!("({visible_count})"),
             FONT_SIZE_SMALL_PX,
-            TEXT_MUTED,
+            palette().text_muted,
         ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let clear_ink = if visible_count > 0 {
-                TEXT_PRIMARY
+                palette().text_primary
             } else {
-                TEXT_MUTED
+                palette().text_muted
             };
             let clear = render_small_button(
                 ui,
@@ -503,8 +527,13 @@ fn render_log_viewer(
                 histogram_cache.clear_logs_up_to(telemetry_logs);
             }
             if histogram_cache.is_histogram_hidden {
-                let show =
-                    render_small_button(ui, "Show Histogram", true, SURFACE_ELEVATED, TEXT_PRIMARY);
+                let show = render_small_button(
+                    ui,
+                    "Show Histogram",
+                    true,
+                    palette().surface_elevated,
+                    palette().text_primary,
+                );
                 if show.clicked() {
                     histogram_cache.is_histogram_hidden = false;
                 }
@@ -513,9 +542,9 @@ fn render_log_viewer(
     });
     ui.add_space(4.0);
 
-    Frame::NONE
-        .fill(SURFACE_CODE)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+    let log_frame_response = Frame::NONE
+        .fill(palette().surface_code)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -531,7 +560,7 @@ fn render_log_viewer(
                         } else {
                             "Logs cleared. Newer runtime events will appear here."
                         };
-                        ui.label(rich_mono(empty, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+                        ui.label(rich_mono(empty, FONT_SIZE_SMALL_PX, palette().text_muted));
                         return;
                     }
                     for entry in visible_entries {
@@ -539,21 +568,30 @@ fn render_log_viewer(
                     }
                 });
         });
+    paint_card_top_highlight(ui.painter(), log_frame_response.response.rect);
 }
 
 fn render_single_log_row(ui: &mut Ui, entry: &TelemetryLogEntry) {
     let (level_tag, level_color) = match entry.level {
-        TelemetryLevel::Info => ("INFO", STATUS_INFO_INK),
-        TelemetryLevel::Warning => ("WARN", ACCENT_PRIMARY),
-        TelemetryLevel::Error => ("ERR ", STATUS_DANGER_INK),
-        TelemetryLevel::Action => ("ACT ", STATUS_RUNNING_INK),
+        TelemetryLevel::Info => ("INFO", palette().status_info_ink),
+        TelemetryLevel::Warning => ("WARN", palette().accent_primary),
+        TelemetryLevel::Error => ("ERR ", palette().status_danger_ink),
+        TelemetryLevel::Action => ("ACT ", palette().status_running_ink),
     };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let sequence_text = format!("#{:04}", entry.sequence_number);
-        ui.label(rich_mono(sequence_text, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+        ui.label(rich_mono(
+            sequence_text,
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ));
         ui.label(rich_mono_bold(level_tag, FONT_SIZE_SMALL_PX, level_color));
-        ui.label(rich_mono(&entry.message, FONT_SIZE_SMALL_PX, TEXT_PRIMARY));
+        ui.label(rich_mono(
+            &entry.message,
+            FONT_SIZE_SMALL_PX,
+            palette().text_primary,
+        ));
     });
 }
 

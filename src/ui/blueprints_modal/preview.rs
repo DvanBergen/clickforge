@@ -7,11 +7,9 @@ use egui::{
 use crate::models::{BlockCategory, StatementBlock, StatementKind, TriggerBlock, VisualProgram};
 use crate::ui::rust_editor_panel::build_highlighted_rust_layout_job;
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CATEGORY_CONTROL,
-    CATEGORY_TRIGGER, CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_CODE_PX,
-    FONT_SIZE_SMALL_PX, STATUS_RUNNING_INK, SURFACE_CODE, SURFACE_ELEVATED, SURFACE_HOVER,
-    SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, build_styled_button, category_color, paint_status_dot,
-    render_badge_pill, rich_mono, rich_mono_bold, rich_semibold, truncate_display_text,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_CODE_PX, FONT_SIZE_SMALL_PX,
+    build_styled_button, category_color, paint_status_dot, palette, render_badge_pill, rich_mono,
+    rich_mono_bold, rich_semibold, truncate_display_text,
 };
 
 const OUTLINE_INDENT_STEP_PX: f32 = 16.0;
@@ -35,8 +33,8 @@ pub(super) fn render_visual_program_outline_preview(
     max_height_px: f32,
 ) {
     Frame::NONE
-        .fill(SURFACE_CODE)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().surface_code)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -60,8 +58,8 @@ pub(super) fn render_statement_outline_preview(
     max_height_px: f32,
 ) {
     Frame::NONE
-        .fill(SURFACE_CODE)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().surface_code)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -75,7 +73,7 @@ pub(super) fn render_statement_outline_preview(
                         ui.label(rich_mono(
                             "No steps defined.",
                             FONT_SIZE_SMALL_PX,
-                            TEXT_MUTED,
+                            palette().text_muted,
                         ));
                         return;
                     }
@@ -98,8 +96,8 @@ pub(super) fn render_rust_code_preview(
         build_highlighted_rust_layout_job(source_code, &mono_font, line_height_px);
 
     Frame::NONE
-        .fill(SURFACE_CODE)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().surface_code)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -122,7 +120,11 @@ pub(super) fn render_script_creation_fields(
     is_selected_game_scope: &mut bool,
     selected_kill_switch_key: &mut Option<KeyCode>,
 ) {
-    ui.label(rich_semibold("Script Name", FONT_SIZE_SMALL_PX, TEXT_MUTED));
+    ui.label(rich_semibold(
+        "Script Name",
+        FONT_SIZE_SMALL_PX,
+        palette().text_muted,
+    ));
     ui.add_space(2.0);
     let name_input = TextEdit::singleline(draft_script_name)
         .id_salt(("blueprint_script_name_input", field_salt))
@@ -133,7 +135,11 @@ pub(super) fn render_script_creation_fields(
 
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(rich_semibold("Scope:", FONT_SIZE_SMALL_PX, TEXT_MUTED));
+        ui.label(rich_semibold(
+            "Scope:",
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ));
         for (is_game_scope, label_text) in
             [(true, "Selected Game Only"), (false, "Global (Any Window)")]
         {
@@ -147,21 +153,21 @@ pub(super) fn render_script_creation_fields(
     render_kill_switch_quick_picker(ui, selected_kill_switch_key);
 }
 
-/// Renders a compact choice chip matching the Forge Slate modal control language.
+/// Renders a compact choice chip matching the shared modal control language.
 pub(super) fn render_choice_chip(ui: &mut Ui, label_text: &str, is_selected: bool) -> bool {
     let (fill_color, border_color, label_rich) = if is_selected {
         (
-            SURFACE_HOVER,
-            ACCENT_PRIMARY,
-            rich_semibold(label_text, FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+            palette().surface_hover,
+            palette().accent_primary,
+            rich_semibold(label_text, FONT_SIZE_SMALL_PX, palette().text_primary),
         )
     } else {
         (
-            SURFACE_ELEVATED,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().border_subtle,
             RichText::new(label_text)
                 .size(FONT_SIZE_SMALL_PX)
-                .color(TEXT_MUTED),
+                .color(palette().text_muted),
         )
     };
     ui.add(build_styled_button(
@@ -179,14 +185,14 @@ fn render_kill_switch_quick_picker(ui: &mut Ui, selected_kill_switch_key: &mut O
         ui.label(rich_semibold(
             "Hard Kill-Switch:",
             FONT_SIZE_SMALL_PX,
-            TEXT_MUTED,
+            palette().text_muted,
         ));
         render_badge_pill(
             ui,
             "Required before Save / Enable",
-            SURFACE_ELEVATED,
-            TEXT_MUTED,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().text_muted,
+            palette().border_subtle,
         );
     });
     ui.add_space(3.0);
@@ -197,9 +203,21 @@ fn render_kill_switch_quick_picker(ui: &mut Ui, selected_kill_switch_key: &mut O
             let is_selected = *selected_kill_switch_key == candidate_key;
             let (fill_color, ink_color, border_color) = match (is_selected, candidate_key.is_some())
             {
-                (true, true) => (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY),
-                (true, false) => (SURFACE_HOVER, TEXT_PRIMARY, BORDER_STRONG),
-                (false, _) => (SURFACE_ELEVATED, TEXT_MUTED, BORDER_SUBTLE),
+                (true, true) => (
+                    palette().accent_tint,
+                    palette().accent_primary,
+                    palette().accent_primary,
+                ),
+                (true, false) => (
+                    palette().surface_hover,
+                    palette().text_primary,
+                    palette().border_strong,
+                ),
+                (false, _) => (
+                    palette().surface_elevated,
+                    palette().text_muted,
+                    palette().border_subtle,
+                ),
             };
             let label = if candidate_key.is_some() {
                 rich_mono_bold(chip_label, FONT_SIZE_SMALL_PX, ink_color)
@@ -228,12 +246,12 @@ fn render_kill_switch_quick_picker(ui: &mut Ui, selected_kill_switch_key: &mut O
                 "Pressing {} immediately halts all scripts and releases every input.",
                 chosen_key.display_label()
             ),
-            STATUS_RUNNING_INK,
+            palette().status_running_ink,
         ),
         None => (
             "No Kill-Switch selected yet. Bind one now or in the editor before enabling."
                 .to_string(),
-            TEXT_MUTED,
+            palette().text_muted,
         ),
     };
     ui.label(
@@ -246,11 +264,15 @@ fn render_kill_switch_quick_picker(ui: &mut Ui, selected_kill_switch_key: &mut O
 fn render_trigger_outline_row(ui: &mut Ui, trigger: &TriggerBlock) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        paint_status_dot(ui, CATEGORY_TRIGGER, OUTLINE_DOT_RADIUS_PX);
+        paint_status_dot(
+            ui,
+            category_color(BlockCategory::Trigger),
+            OUTLINE_DOT_RADIUS_PX,
+        );
         ui.label(rich_semibold(
             format!("When {}", trigger.display_label()),
             FONT_SIZE_SMALL_PX,
-            ACCENT_PRIMARY,
+            palette().accent_primary,
         ));
     });
 }
@@ -264,7 +286,13 @@ fn render_statement_slice_outline(ui: &mut Ui, statements: &[StatementBlock], in
 fn render_single_statement_outline(ui: &mut Ui, statement: &StatementBlock, indent_level: usize) {
     let dot_color = category_color(statement.kind.category());
     let summary_text = format_statement_outline_line(&statement.kind);
-    render_indented_outline_row(ui, indent_level, dot_color, &summary_text, TEXT_PRIMARY);
+    render_indented_outline_row(
+        ui,
+        indent_level,
+        dot_color,
+        &summary_text,
+        palette().text_primary,
+    );
 
     let child_indent = indent_level.saturating_add(1);
     match &statement.kind {
@@ -277,7 +305,13 @@ fn render_single_statement_outline(ui: &mut Ui, statement: &StatementBlock, inde
             ..
         } => {
             render_statement_slice_outline(ui, then_blocks, child_indent);
-            render_indented_outline_row(ui, indent_level, CATEGORY_CONTROL, "Else", TEXT_MUTED);
+            render_indented_outline_row(
+                ui,
+                indent_level,
+                category_color(BlockCategory::Control),
+                "Else",
+                palette().text_muted,
+            );
             render_statement_slice_outline(ui, else_blocks, child_indent);
         }
         StatementKind::WhileCondition { body_blocks, .. }
@@ -411,17 +445,23 @@ pub(super) fn blueprint_category_badge_palette(
     category: crate::models::BlueprintCategory,
 ) -> (Color32, Color32, Color32) {
     match category {
-        crate::models::BlueprintCategory::Clicking => {
-            (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY)
-        }
+        crate::models::BlueprintCategory::Clicking => (
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
+        ),
         crate::models::BlueprintCategory::Gaming => {
             let color = category_color(BlockCategory::Action);
-            (SURFACE_PANEL, color, color)
+            (palette().surface_panel, color, color)
         }
         crate::models::BlueprintCategory::Typing => {
             let color = category_color(BlockCategory::Timing);
-            (SURFACE_PANEL, color, color)
+            (palette().surface_panel, color, color)
         }
-        crate::models::BlueprintCategory::Utility => (SURFACE_PANEL, TEXT_MUTED, BORDER_SUBTLE),
+        crate::models::BlueprintCategory::Utility => (
+            palette().surface_panel,
+            palette().text_muted,
+            palette().border_subtle,
+        ),
     }
 }

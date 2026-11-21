@@ -1,3 +1,4 @@
+mod active_halo;
 mod block_actions;
 mod geometry;
 
@@ -13,23 +14,21 @@ use crate::models::{
 use crate::ui::block_field_editors::{render_container_block_sentence, render_leaf_block_sentence};
 use crate::ui::block_palette::{BlockDragPayload, BlockDragState};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_SUBTLE, BlockVisualColors, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER, STATUS_DANGER_TINT, STATUS_RUNNING, STATUS_RUNNING_TINT,
-    TEXT_MUTED, TEXT_PRIMARY, block_visual_colors, custom_block_visual_colors,
-    font_family_semibold,
+    BlockVisualColors, CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, block_visual_colors,
+    current_breathing_pulse_factor, custom_block_visual_colors, font_family_semibold, palette,
+    with_alpha,
 };
 
 pub(crate) use geometry::{
     FULL_BLOCK_GEOMETRY, MINI_BLOCK_GEOMETRY, build_leaf_block_shapes, build_trigger_hat_shapes,
 };
 
+use active_halo::paint_active_block_halo;
 use block_actions::{
     is_pointer_over_trailing_controls, paint_validation_warning_badge, render_block_context_menu,
     render_hover_trailing_actions,
 };
-use geometry::{
-    C_BLOCK_SPINE_WIDTH_PX, build_c_block_shapes, paint_dashed_rect_border, with_alpha,
-};
+use geometry::{C_BLOCK_SPINE_WIDTH_PX, build_c_block_shapes, paint_dashed_rect_border};
 
 pub(crate) const BLOCK_MIN_WIDTH_PX: f32 = 280.0;
 pub(crate) const BLOCK_MAX_WIDTH_PX: f32 = 740.0;
@@ -208,18 +207,22 @@ fn render_empty_drop_pocket(
             .previous_frame_hovered_slot
             .is_some_and(|slot| slot.target_slot == target_slot);
     let (fill_color, border_color, text_color) = if is_target {
-        (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY)
+        (
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
+        )
     } else if can_accept_drop {
         (
-            Color32::from_rgba_unmultiplied(0x28, 0x22, 0x16, 175),
-            with_alpha(ACCENT_PRIMARY, 165),
-            TEXT_PRIMARY,
+            palette().drop_pocket_ready_fill,
+            with_alpha(palette().accent_primary, 165),
+            palette().text_primary,
         )
     } else {
         (
-            Color32::from_rgba_unmultiplied(0x18, 0x1C, 0x24, 150),
-            BORDER_SUBTLE,
-            TEXT_MUTED,
+            palette().drop_pocket_idle_fill,
+            palette().border_subtle,
+            palette().text_muted,
         )
     };
 
@@ -341,7 +344,7 @@ fn render_statement_node(
         is_hovered,
     );
 
-    let shapes = if is_container {
+    let (shapes, block_bounds_rect) = if is_container {
         let footer_width_px = header_rect
             .width()
             .clamp(C_BLOCK_MIN_FOOTER_WIDTH_PX, C_BLOCK_MAX_FOOTER_WIDTH_PX);
@@ -361,7 +364,7 @@ fn render_statement_node(
             vec2(footer_width_px, C_BLOCK_FOOTER_HEIGHT_PX),
             Sense::hover(),
         );
-        build_c_block_shapes(
+        let container_shapes = build_c_block_shapes(
             header_rect,
             else_rect,
             footer_rect,
@@ -369,9 +372,10 @@ fn render_statement_node(
             border_color,
             visual_colors.top_highlight,
             stroke_width_px,
-        )
+        );
+        (container_shapes, header_rect.union(footer_rect))
     } else {
-        build_leaf_block_shapes(
+        let leaf_shapes = build_leaf_block_shapes(
             header_rect,
             FULL_BLOCK_GEOMETRY,
             fill_color,
@@ -380,9 +384,14 @@ fn render_statement_node(
             stroke_width_px,
             true,
             true,
-        )
+        );
+        (leaf_shapes, header_rect)
     };
     ui.painter().set(background_shape_index, Shape::Vec(shapes));
+    if is_active {
+        let pulse_factor = current_breathing_pulse_factor(ui.ctx());
+        paint_active_block_halo(ui.painter(), block_bounds_rect, pulse_factor);
+    }
 
     handle_block_drag_and_menu(
         ui,
@@ -661,10 +670,14 @@ fn resolve_block_surface_colors(
     is_hovered: bool,
 ) -> (Color32, Color32, f32) {
     if is_active {
-        return (STATUS_RUNNING_TINT, STATUS_RUNNING, 2.0);
+        return (palette().status_running_tint, palette().status_running, 2.0);
     }
     if has_validation_error {
-        return (STATUS_DANGER_TINT, STATUS_DANGER, 1.75);
+        return (
+            palette().status_danger_tint,
+            palette().status_danger_border,
+            1.75,
+        );
     }
     let fill = if is_hovered {
         visual_colors.fill_hover

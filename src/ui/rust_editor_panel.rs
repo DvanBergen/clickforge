@@ -13,12 +13,11 @@ use crate::models::{
     CompileResultSnapshot, CompilerDiagnostic, DiagnosticSeverity, ScriptDocument,
     ScriptExecutionPhase, ValidationReport,
 };
+use crate::ui::glyphs::{GlyphKind, allocate_and_paint_glyph};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_MONOSPACE_PX, FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_DANGER_INK,
-    STATUS_DANGER_SOLID, STATUS_DANGER_TINT, STATUS_INFO_INK, STATUS_RUNNING_INK, SURFACE_CODE,
-    SURFACE_ELEVATED, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, paint_status_dot, render_badge_pill,
-    rich_mono, rich_semibold,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_MONOSPACE_PX, FONT_SIZE_SMALL_PX, add_primary_button,
+    paint_card_top_highlight, paint_status_dot, palette, render_badge_pill, rich_mono,
+    rich_semibold,
 };
 
 pub use snippet_insertion::insert_rust_snippet_into_editor;
@@ -138,21 +137,27 @@ fn render_editor_toolbar(
     validation_report: &ValidationReport,
     emitted_actions: &mut Vec<RustEditorAction>,
 ) {
-    Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+    let toolbar_response = Frame::NONE
+        .fill(palette().surface_panel)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
+                allocate_and_paint_glyph(
+                    ui,
+                    CHECKMARK_ICON_SIZE_PX + 1.0,
+                    GlyphKind::CodeBrackets,
+                    palette().accent_primary,
+                );
                 let snippets_button = Button::new(rich_semibold(
                     "Snippets...",
                     FONT_SIZE_SMALL_PX,
-                    TEXT_PRIMARY,
+                    palette().text_primary,
                 ))
-                .fill(SURFACE_ELEVATED)
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .fill(palette().surface_elevated)
+                .stroke(Stroke::new(1.0, palette().border_strong))
                 .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
                 let snippets_tooltip =
                     "Browse pre-built Rust blueprints and insertable SDK code fragments";
@@ -179,6 +184,7 @@ fn render_editor_toolbar(
                 });
             });
         });
+    paint_card_top_highlight(ui.painter(), toolbar_response.response.rect);
 }
 
 fn render_starter_template_controls(
@@ -192,7 +198,7 @@ fn render_starter_template_controls(
         let starter_button =
             Button::new(RichText::new("Starter Template").size(FONT_SIZE_SMALL_PX))
                 .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE));
+                .stroke(Stroke::new(1.0, palette().border_subtle));
         if ui
             .add(starter_button)
             .on_hover_text("Replace editor buffer with default clickforge_sdk starter code")
@@ -209,9 +215,9 @@ fn render_starter_template_controls(
     let confirm_button = Button::new(rich_semibold(
         "Confirm Overwrite?",
         FONT_SIZE_SMALL_PX,
-        Color32::WHITE,
+        palette().status_danger_ink_on_solid,
     ))
-    .fill(STATUS_DANGER_SOLID)
+    .fill(palette().status_danger_solid)
     .stroke(Stroke::NONE)
     .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
     if ui
@@ -232,10 +238,10 @@ fn render_starter_template_controls(
     let cancel_button = Button::new(
         RichText::new("Cancel")
             .size(FONT_SIZE_SMALL_PX)
-            .color(TEXT_MUTED),
+            .color(palette().text_muted),
     )
     .fill(Color32::TRANSPARENT)
-    .stroke(Stroke::new(1.0, BORDER_SUBTLE));
+    .stroke(Stroke::new(1.0, palette().border_subtle));
     if ui.add(cancel_button).clicked() {
         clear_starter_confirm_state(ui.ctx(), starter_confirm_id);
     }
@@ -253,16 +259,29 @@ fn render_compile_action_button(
     } else {
         "Compile & Check"
     };
-    let compile_button = Button::new(rich_semibold(
-        compile_label,
-        FONT_SIZE_SMALL_PX,
-        INK_ON_ACCENT,
-    ))
-    .fill(ACCENT_PRIMARY)
-    .stroke(Stroke::NONE)
-    .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
-
-    let response = ui.add_enabled(is_valid && !is_compiling, compile_button);
+    let can_compile = is_valid && !is_compiling;
+    let response = if can_compile {
+        add_primary_button(
+            ui,
+            rich_semibold(
+                compile_label,
+                FONT_SIZE_SMALL_PX,
+                palette().accent_ink_on_solid,
+            ),
+            vec2(0.0, 24.0),
+        )
+    } else {
+        let disabled_button = Button::new(rich_semibold(
+            compile_label,
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ))
+        .fill(palette().surface_elevated)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
+        .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
+        .min_size(vec2(0.0, 24.0));
+        ui.add_enabled(false, disabled_button)
+    };
     if response.clicked() {
         emitted_actions.push(RustEditorAction::CompileActiveScript);
     }
@@ -307,8 +326,8 @@ fn render_code_editor_area(
     let editor_id = rust_source_text_edit_id(script.id.as_str());
 
     Frame::NONE
-        .fill(SURFACE_CODE)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().surface_code)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
@@ -320,7 +339,7 @@ fn render_code_editor_area(
                     ui.allocate_exact_size(vec2(1.0, editor_height_px), Sense::hover());
                 ui.painter().line_segment(
                     [divider_rect.center_top(), divider_rect.center_bottom()],
-                    Stroke::new(1.0, BORDER_SUBTLE),
+                    Stroke::new(1.0, palette().border_subtle),
                 );
 
                 let scroll_output = ScrollArea::both()
@@ -421,21 +440,22 @@ fn paint_pinned_line_number_gutter(
             Align2::RIGHT_CENTER,
             line_number.to_string(),
             mono_font.clone(),
-            TEXT_MUTED,
+            palette().text_muted,
         );
     }
 }
 
 fn render_diagnostics_container(ui: &mut Ui, render_contents: impl FnOnce(&mut Ui)) {
-    Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+    let container_response = Frame::NONE
+        .fill(palette().surface_panel)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             render_contents(ui);
         });
+    paint_card_top_highlight(ui.painter(), container_response.response.rect);
 }
 
 fn render_compact_diagnostics_strip(
@@ -448,49 +468,64 @@ fn render_compact_diagnostics_strip(
         ui.set_min_height(DIAGNOSTICS_STRIP_HEIGHT_PX - 12.0);
         ui.horizontal(|ui| {
             if is_compiling {
-                paint_status_dot(ui, STATUS_INFO_INK, STATUS_DOT_RADIUS_PX);
+                paint_status_dot(ui, palette().status_info_ink, STATUS_DOT_RADIUS_PX);
                 ui.label(rich_semibold(
                     "Compiling...",
                     FONT_SIZE_SMALL_PX,
-                    STATUS_INFO_INK,
+                    palette().status_info_ink,
                 ));
                 ui.label(
                     RichText::new("Running cargo check in isolated workspace")
                         .size(FONT_SIZE_SMALL_PX)
-                        .color(TEXT_MUTED),
+                        .color(palette().text_muted),
                 );
             } else if let Some(result) = compile_result {
                 if result.is_success {
-                    paint_clean_checkmark_icon(ui, STATUS_RUNNING_INK);
+                    allocate_and_paint_glyph(
+                        ui,
+                        CHECKMARK_ICON_SIZE_PX,
+                        GlyphKind::CheckMark,
+                        palette().status_running_ink,
+                    );
                     ui.label(rich_semibold(
                         format!("Compiled cleanly in {} ms", result.duration_ms),
                         FONT_SIZE_SMALL_PX,
-                        STATUS_RUNNING_INK,
+                        palette().status_running_ink,
                     ));
                     ui.label(
                         RichText::new("Zero warnings, zero errors")
                             .size(FONT_SIZE_SMALL_PX)
-                            .color(TEXT_MUTED),
+                            .color(palette().text_muted),
                     );
                 } else {
-                    paint_status_dot(ui, STATUS_DANGER_INK, STATUS_DOT_RADIUS_PX);
+                    allocate_and_paint_glyph(
+                        ui,
+                        CHECKMARK_ICON_SIZE_PX + 1.0,
+                        GlyphKind::WarningTriangle,
+                        palette().status_danger_ink,
+                    );
                     ui.label(rich_semibold(
                         format!("Compilation failed in {} ms", result.duration_ms),
                         FONT_SIZE_SMALL_PX,
-                        STATUS_DANGER_INK,
+                        palette().status_danger_ink,
                     ));
                 }
             } else {
-                paint_status_dot(ui, TEXT_MUTED, STATUS_DOT_RADIUS_PX);
+                allocate_and_paint_glyph(
+                    ui,
+                    CHECKMARK_ICON_SIZE_PX,
+                    GlyphKind::CodeBrackets,
+                    palette().text_muted,
+                );
                 ui.label(rich_semibold(
                     "Ready to compile",
                     FONT_SIZE_SMALL_PX,
-                    TEXT_PRIMARY,
+                    palette().text_primary,
                 ));
                 ui.label(
                     RichText::new("Click Compile & Check to verify this Rust script")
                         .size(FONT_SIZE_SMALL_PX)
-                        .color(TEXT_MUTED),
+                        .color(palette().text_muted),
                 );
             }
 
@@ -498,34 +533,11 @@ fn render_compact_diagnostics_strip(
                 ui.label(rich_mono(
                     format!("{line_count} lines"),
                     FONT_SIZE_SMALL_PX,
-                    TEXT_MUTED,
+                    palette().text_muted,
                 ));
             });
         });
     });
-}
-
-fn paint_clean_checkmark_icon(ui: &mut Ui, stroke_color: Color32) {
-    let (icon_rect, _) = ui.allocate_exact_size(
-        vec2(CHECKMARK_ICON_SIZE_PX, CHECKMARK_ICON_SIZE_PX),
-        Sense::hover(),
-    );
-    let stroke = Stroke::new(1.8, stroke_color);
-    let left_point = pos2(
-        icon_rect.min.x + icon_rect.width() * 0.16,
-        icon_rect.min.y + icon_rect.height() * 0.54,
-    );
-    let middle_point = pos2(
-        icon_rect.min.x + icon_rect.width() * 0.42,
-        icon_rect.min.y + icon_rect.height() * 0.80,
-    );
-    let right_point = pos2(
-        icon_rect.min.x + icon_rect.width() * 0.86,
-        icon_rect.min.y + icon_rect.height() * 0.24,
-    );
-    let painter = ui.painter();
-    painter.line_segment([left_point, middle_point], stroke);
-    painter.line_segment([middle_point, right_point], stroke);
 }
 
 fn render_expanded_diagnostics_pane(
@@ -550,37 +562,37 @@ fn render_expanded_diagnostics_pane(
             ui.label(rich_semibold(
                 "Compiler Diagnostics",
                 FONT_SIZE_SMALL_PX,
-                TEXT_PRIMARY,
+                palette().text_primary,
             ));
             if error_count > 0 {
                 render_badge_pill(
                     ui,
                     &format!("{error_count} error(s)"),
-                    STATUS_DANGER_TINT,
-                    STATUS_DANGER_INK,
-                    STATUS_DANGER_INK,
+                    palette().status_danger_tint,
+                    palette().status_danger_ink,
+                    palette().status_danger_ink,
                 );
             }
             if warning_count > 0 {
                 render_badge_pill(
                     ui,
                     &format!("{warning_count} warning(s)"),
-                    ACCENT_PRIMARY_TINT,
-                    ACCENT_PRIMARY,
-                    ACCENT_PRIMARY,
+                    palette().accent_tint,
+                    palette().accent_primary,
+                    palette().accent_primary,
                 );
             }
             ui.label(rich_mono(
                 format!("{} ms", compile_result.duration_ms),
                 FONT_SIZE_SMALL_PX,
-                TEXT_MUTED,
+                palette().text_muted,
             ));
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(rich_mono(
                     format!("{line_count} lines"),
                     FONT_SIZE_SMALL_PX,
-                    TEXT_MUTED,
+                    palette().text_muted,
                 ));
             });
         });
@@ -603,14 +615,22 @@ fn render_single_diagnostic_row(ui: &mut Ui, diagnostic: &CompilerDiagnostic) {
     let (severity_label, badge_fill, badge_ink, badge_border) = match diagnostic.severity {
         DiagnosticSeverity::Error => (
             "ERROR",
-            STATUS_DANGER_TINT,
-            STATUS_DANGER_INK,
-            STATUS_DANGER_INK,
+            palette().status_danger_tint,
+            palette().status_danger_ink,
+            palette().status_danger_ink,
         ),
-        DiagnosticSeverity::Warning => {
-            ("WARN", ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY)
-        }
-        DiagnosticSeverity::Note => ("NOTE", SURFACE_ELEVATED, STATUS_INFO_INK, BORDER_SUBTLE),
+        DiagnosticSeverity::Warning => (
+            "WARN",
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
+        ),
+        DiagnosticSeverity::Note => (
+            "NOTE",
+            palette().surface_elevated,
+            palette().status_info_ink,
+            palette().border_subtle,
+        ),
     };
 
     ui.horizontal_wrapped(|ui| {
@@ -620,19 +640,27 @@ fn render_single_diagnostic_row(ui: &mut Ui, diagnostic: &CompilerDiagnostic) {
                 Some(column_number) => format!("L{line_number}:C{column_number}"),
                 None => format!("L{line_number}"),
             };
-            ui.label(rich_mono(location_text, FONT_SIZE_SMALL_PX, ACCENT_PRIMARY));
+            ui.label(rich_mono(
+                location_text,
+                FONT_SIZE_SMALL_PX,
+                palette().accent_primary,
+            ));
         }
         ui.label(
             RichText::new(&diagnostic.message)
                 .size(FONT_SIZE_SMALL_PX)
-                .color(TEXT_PRIMARY),
+                .color(palette().text_primary),
         );
     });
 
     if let Some(excerpt) = &diagnostic.rendered_excerpt {
         let trimmed_excerpt = excerpt.trim();
         if !trimmed_excerpt.is_empty() {
-            ui.label(rich_mono(trimmed_excerpt, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+            ui.label(rich_mono(
+                trimmed_excerpt,
+                FONT_SIZE_SMALL_PX,
+                palette().text_muted,
+            ));
         }
     }
 }

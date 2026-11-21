@@ -1,8 +1,11 @@
 use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 
 use crate::models::{
-    ScriptDocument, ScriptMode, ScriptRuntimeStatus, TargetScope, ValidationReport,
+    ScriptDocument, ScriptExecutionPhase, ScriptRuntimeStatus, TargetScope, ValidationReport,
     inspect_script_validation_with_custom_blocks,
+};
+use crate::ui::active_dashboard::script_recipe::{
+    paint_metadata_glyph_pill, render_script_recipe_strip,
 };
 use crate::ui::active_dashboard::status_classifier::{
     classify_script_live_status, resolve_effective_live_script,
@@ -10,12 +13,11 @@ use crate::ui::active_dashboard::status_classifier::{
 use crate::ui::active_dashboard::{
     ActiveDashboardAction, ActiveDashboardViewModel, HERO_BUTTON_HEIGHT_PX, paint_left_state_bar,
 };
+use crate::ui::glyphs::GlyphKind;
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE,
-    CORNER_RADIUS_MD_PX, CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX,
-    FONT_SIZE_HEADING_PX, FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_RUNNING, STATUS_RUNNING_INK,
-    STATUS_RUNNING_TINT, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY,
-    build_styled_button, render_badge_pill, rich_bold, rich_mono_bold, rich_semibold,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, CardTone, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
+    FONT_SIZE_SMALL_PX, add_primary_button, add_primary_cta, build_card_frame, build_styled_button,
+    paint_card_top_highlight, palette, render_badge_pill, rich_bold, rich_mono_bold, rich_semibold,
     truncate_display_text,
 };
 
@@ -28,7 +30,6 @@ const EXTRA_BADGE_CARD_WRAP_THRESHOLD_PX: f32 = 860.0;
 const MAX_CARD_TITLE_CHARS_WIDE: usize = 28;
 const MAX_CARD_TITLE_CHARS_COMPACT: usize = 16;
 const MAX_TARGET_PILL_CHARS: usize = 24;
-const MAX_TRIGGER_PILL_CHARS: usize = 30;
 
 /// Renders the grouped Enabled and Disabled/Standby script status card sections.
 pub(crate) fn render_grouped_script_sections(
@@ -55,25 +56,19 @@ pub(crate) fn render_grouped_script_sections(
     render_section_heading(ui, "Enabled Scripts", enabled_scripts.len());
     ui.add_space(8.0);
     if enabled_scripts.is_empty() {
-        Frame::NONE
-            .fill(SURFACE_PANEL)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-            .inner_margin(Margin::symmetric(14, 12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(
-                        "No scripts are enabled yet. Turn any script ON below to arm it.",
-                    )
+        let empty_card_response = build_card_frame(CardTone::Resting).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("No scripts are enabled yet. Turn any script ON below to arm it.")
                     .size(FONT_SIZE_BODY_PX)
-                    .color(TEXT_MUTED),
-                );
-            });
+                    .color(palette().text_muted),
+            );
+        });
+        paint_card_top_highlight(ui.painter(), empty_card_response.response.rect);
     } else {
         for script in enabled_scripts {
             render_script_status_card(ui, script, view_model, emitted_actions);
-            ui.add_space(8.0);
+            ui.add_space(9.0);
         }
     }
 
@@ -84,36 +79,33 @@ pub(crate) fn render_grouped_script_sections(
         ui.label(
             RichText::new("Every script is currently enabled above.")
                 .size(FONT_SIZE_SMALL_PX)
-                .color(TEXT_MUTED),
+                .color(palette().text_muted),
         );
         return;
     }
 
     for script in disabled_scripts {
         render_script_status_card(ui, script, view_model, emitted_actions);
-        ui.add_space(8.0);
+        ui.add_space(9.0);
     }
 }
 
 fn render_section_heading(ui: &mut Ui, title: &str, item_count: usize) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(rich_bold(title, FONT_SIZE_BODY_PX, TEXT_PRIMARY));
+        ui.label(rich_bold(title, FONT_SIZE_BODY_PX, palette().text_primary));
         render_badge_pill(
             ui,
             &item_count.to_string(),
-            SURFACE_ELEVATED,
-            TEXT_MUTED,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().text_muted,
+            palette().border_subtle,
         );
     });
 }
 
 fn render_zero_scripts_card(ui: &mut Ui, emitted_actions: &mut Vec<ActiveDashboardAction>) {
-    Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
+    let card_response = build_card_frame(CardTone::Resting)
         .inner_margin(Margin::same(24))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -121,7 +113,7 @@ fn render_zero_scripts_card(ui: &mut Ui, emitted_actions: &mut Vec<ActiveDashboa
                 ui.label(rich_bold(
                     "No Scripts Created Yet",
                     FONT_SIZE_HEADING_PX,
-                    TEXT_PRIMARY,
+                    palette().text_primary,
                 ));
                 ui.add_space(6.0);
                 ui.label(
@@ -129,7 +121,7 @@ fn render_zero_scripts_card(ui: &mut Ui, emitted_actions: &mut Vec<ActiveDashboa
                         "Create your first Visual Blocks or Advanced Rust script to arm and monitor it here.",
                     )
                     .size(FONT_SIZE_BODY_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
                 );
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -137,20 +129,19 @@ fn render_zero_scripts_card(ui: &mut Ui, emitted_actions: &mut Vec<ActiveDashboa
                     let button_row_width_px = 132.0 + 8.0 + 164.0;
                     let side_pad_px = ((ui.available_width() - button_row_width_px) * 0.5).max(0.0);
                     ui.add_space(side_pad_px);
-                    let create_button = build_styled_button(
-                        rich_semibold("+ New Script", FONT_SIZE_BODY_PX, INK_ON_ACCENT),
-                        ACCENT_PRIMARY,
-                        ACCENT_PRIMARY,
-                        CORNER_RADIUS_SM_PX,
-                        vec2(132.0, HERO_BUTTON_HEIGHT_PX),
-                    );
-                    if ui.add(create_button).clicked() {
+                    if add_primary_cta(ui, "+ New Script", vec2(132.0, HERO_BUTTON_HEIGHT_PX), true)
+                        .clicked()
+                    {
                         emitted_actions.push(ActiveDashboardAction::OpenNewScriptModal);
                     }
                     let blueprints_button = build_styled_button(
-                        rich_semibold("Browse Blueprints...", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
-                        SURFACE_ELEVATED,
-                        BORDER_STRONG,
+                        rich_semibold(
+                            "Browse Blueprints...",
+                            FONT_SIZE_BODY_PX,
+                            palette().text_primary,
+                        ),
+                        palette().surface_elevated,
+                        palette().border_strong,
                         CORNER_RADIUS_SM_PX,
                         vec2(164.0, HERO_BUTTON_HEIGHT_PX),
                     );
@@ -166,6 +157,7 @@ fn render_zero_scripts_card(ui: &mut Ui, emitted_actions: &mut Vec<ActiveDashboa
                 });
             });
         });
+    paint_card_top_highlight(ui.painter(), card_response.response.rect);
 }
 
 fn render_script_status_card(
@@ -191,23 +183,22 @@ fn render_script_status_card(
     let runtime_status = view_model.snapshot.status_for_script(&script.id);
     let has_unsaved_live_draft = script.is_enabled && is_dirty;
 
-    let (card_fill, card_border) = if is_selected {
-        (SURFACE_ELEVATED, BORDER_STRONG)
+    let is_running =
+        runtime_status.is_some_and(|status| status.phase == ScriptExecutionPhase::Running);
+    let card_tone = if is_selected {
+        CardTone::Selected
     } else if status_info.is_prominent {
-        (SURFACE_PANEL, BORDER_STRONG)
+        CardTone::Prominent
     } else {
-        (SURFACE_PANEL, BORDER_SUBTLE)
+        CardTone::Resting
     };
 
-    let frame_response = Frame::NONE
-        .fill(card_fill)
-        .stroke(Stroke::new(1.0, card_border))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
+    let frame_response = build_card_frame(card_tone)
         .inner_margin(Margin {
             left: 16,
             right: 14,
-            top: 11,
-            bottom: 11,
+            top: 12,
+            bottom: 12,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -222,9 +213,9 @@ fn render_script_status_card(
             );
             ui.add_space(6.0);
             let explanation_color = if script.is_enabled || !is_valid {
-                TEXT_PRIMARY
+                palette().text_primary
             } else {
-                TEXT_MUTED
+                palette().text_muted
             };
             ui.add(
                 Label::new(
@@ -245,16 +236,19 @@ fn render_script_status_card(
                     emitted_actions,
                 );
             }
-            ui.add_space(8.0);
+            ui.add_space(7.0);
+            render_script_recipe_strip(ui, effective_live_script, view_model.custom_blocks);
+            ui.add_space(7.0);
             render_card_metadata_pills(ui, effective_live_script, runtime_status);
         });
 
     let bar_color = if is_selected && !status_info.is_prominent {
-        ACCENT_PRIMARY
+        palette().accent_primary
     } else {
         status_info.bar_color
     };
-    paint_left_state_bar(ui, frame_response.response.rect, bar_color);
+    paint_card_top_highlight(ui.painter(), frame_response.response.rect);
+    paint_left_state_bar(ui, frame_response.response.rect, bar_color, is_running);
 }
 
 fn render_unsaved_live_draft_card_bar(
@@ -277,8 +271,8 @@ fn render_unsaved_live_draft_card_bar(
         .unwrap_or("Fix draft validation errors before applying.");
 
     Frame::NONE
-        .fill(ACCENT_PRIMARY_TINT)
-        .stroke(Stroke::new(1.0, ACCENT_PRIMARY))
+        .fill(palette().accent_tint)
+        .stroke(Stroke::new(1.0, palette().accent_primary))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -289,34 +283,30 @@ fn render_unsaved_live_draft_card_bar(
                     Label::new(
                         RichText::new(message)
                             .size(FONT_SIZE_SMALL_PX)
-                            .color(TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     )
                     .wrap(),
                 );
-                let save_button = build_styled_button(
-                    rich_semibold(
-                        "Save & Apply",
-                        FONT_SIZE_SMALL_PX,
-                        if is_draft_valid {
-                            INK_ON_ACCENT
-                        } else {
-                            TEXT_MUTED
-                        },
-                    ),
-                    if is_draft_valid {
-                        ACCENT_PRIMARY
-                    } else {
-                        SURFACE_ELEVATED
-                    },
-                    if is_draft_valid {
-                        ACCENT_PRIMARY
-                    } else {
-                        BORDER_SUBTLE
-                    },
-                    CORNER_RADIUS_SM_PX,
-                    vec2(0.0, 22.0),
-                );
-                let save_response = ui.add_enabled(is_draft_valid, save_button);
+                let save_response = if is_draft_valid {
+                    add_primary_button(
+                        ui,
+                        rich_semibold(
+                            "Save & Apply",
+                            FONT_SIZE_SMALL_PX,
+                            palette().accent_ink_on_solid,
+                        ),
+                        vec2(0.0, 22.0),
+                    )
+                } else {
+                    let disabled_save = build_styled_button(
+                        rich_semibold("Save & Apply", FONT_SIZE_SMALL_PX, palette().text_muted),
+                        palette().surface_elevated,
+                        palette().border_subtle,
+                        CORNER_RADIUS_SM_PX,
+                        vec2(0.0, 22.0),
+                    );
+                    ui.add_enabled(false, disabled_save)
+                };
                 if save_response.clicked() {
                     emitted_actions.push(ActiveDashboardAction::SaveAndApplyScript(
                         script_id.to_string(),
@@ -328,9 +318,9 @@ fn render_unsaved_live_draft_card_bar(
 
                 if can_revert {
                     let revert_button = build_styled_button(
-                        rich_semibold("Revert", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                        SURFACE_ELEVATED,
-                        BORDER_STRONG,
+                        rich_semibold("Revert", FONT_SIZE_SMALL_PX, palette().text_primary),
+                        palette().surface_elevated,
+                        palette().border_strong,
                         CORNER_RADIUS_SM_PX,
                         vec2(0.0, 22.0),
                     );
@@ -423,7 +413,7 @@ fn render_card_header_left_items(
         Label::new(rich_bold(
             display_name,
             CARD_TITLE_FONT_SIZE_PX,
-            TEXT_PRIMARY,
+            palette().text_primary,
         ))
         .sense(Sense::click()),
     );
@@ -451,9 +441,9 @@ fn render_card_header_left_items(
         render_badge_pill(
             ui,
             "Unsaved changes",
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
         );
     }
 }
@@ -464,9 +454,9 @@ fn render_card_header_action_buttons(
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
     let target_button = build_styled_button(
-        rich_semibold("Target...", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-        SURFACE_ELEVATED,
-        BORDER_SUBTLE,
+        rich_semibold("Target...", FONT_SIZE_SMALL_PX, palette().text_primary),
+        palette().surface_elevated,
+        palette().border_subtle,
         CORNER_RADIUS_SM_PX,
         vec2(0.0, CARD_CONTROL_HEIGHT_PX),
     );
@@ -477,9 +467,9 @@ fn render_card_header_action_buttons(
     }
 
     let edit_button = build_styled_button(
-        rich_semibold("Edit", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-        SURFACE_HOVER,
-        BORDER_STRONG,
+        rich_semibold("Edit", FONT_SIZE_SMALL_PX, palette().text_primary),
+        palette().surface_hover,
+        palette().border_strong,
         CORNER_RADIUS_SM_PX,
         vec2(58.0, CARD_CONTROL_HEIGHT_PX),
     );
@@ -494,9 +484,9 @@ fn render_card_header_action_buttons_rtl(
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
     let edit_button = build_styled_button(
-        rich_semibold("Edit", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-        SURFACE_HOVER,
-        BORDER_STRONG,
+        rich_semibold("Edit", FONT_SIZE_SMALL_PX, palette().text_primary),
+        palette().surface_hover,
+        palette().border_strong,
         CORNER_RADIUS_SM_PX,
         vec2(58.0, CARD_CONTROL_HEIGHT_PX),
     );
@@ -505,9 +495,9 @@ fn render_card_header_action_buttons_rtl(
     }
 
     let target_button = build_styled_button(
-        rich_semibold("Target...", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-        SURFACE_ELEVATED,
-        BORDER_SUBTLE,
+        rich_semibold("Target...", FONT_SIZE_SMALL_PX, palette().text_primary),
+        palette().surface_elevated,
+        palette().border_subtle,
         CORNER_RADIUS_SM_PX,
         vec2(0.0, CARD_CONTROL_HEIGHT_PX),
     );
@@ -528,12 +518,17 @@ fn render_card_enable_controls(
     let (toggle_text, toggle_fill, toggle_ink, toggle_border) = if script.is_enabled {
         (
             "ON",
-            STATUS_RUNNING_TINT,
-            STATUS_RUNNING_INK,
-            STATUS_RUNNING,
+            palette().status_running_tint,
+            palette().status_running_ink,
+            palette().status_running,
         )
     } else {
-        ("OFF", BG_CANVAS, TEXT_MUTED, BORDER_STRONG)
+        (
+            "OFF",
+            palette().bg_canvas,
+            palette().text_muted,
+            palette().border_strong,
+        )
     };
     let toggle_button = build_styled_button(
         rich_mono_bold(toggle_text, FONT_SIZE_SMALL_PX, toggle_ink),
@@ -574,9 +569,13 @@ fn render_card_enable_controls(
     }
 
     let fix_button = build_styled_button(
-        rich_semibold("Fix in Editor", FONT_SIZE_SMALL_PX, ACCENT_PRIMARY),
-        ACCENT_PRIMARY_TINT,
-        ACCENT_PRIMARY,
+        rich_semibold(
+            "Fix in Editor",
+            FONT_SIZE_SMALL_PX,
+            palette().accent_primary,
+        ),
+        palette().accent_tint,
+        palette().accent_primary,
         CORNER_RADIUS_SM_PX,
         vec2(0.0, CARD_CONTROL_HEIGHT_PX),
     );
@@ -593,88 +592,86 @@ fn render_card_metadata_pills(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
 
-        let (target_label, target_fill, target_ink, target_border) = match &script.target_scope {
-            TargetScope::Global => (
-                "Target: Global".to_string(),
-                SURFACE_ELEVATED,
-                TEXT_MUTED,
-                BORDER_SUBTLE,
-            ),
-            TargetScope::SelectedGame(rule) if rule.has_match_criteria() => (
-                format!(
-                    "Target: {}",
-                    truncate_display_text(&rule.display_name, MAX_TARGET_PILL_CHARS)
+        let (target_label, target_fill, target_ink, target_border, target_glyph) =
+            match &script.target_scope {
+                TargetScope::Global => (
+                    "Target: Global".to_string(),
+                    palette().surface_elevated,
+                    palette().text_muted,
+                    palette().border_subtle,
+                    GlyphKind::TargetCrosshair,
                 ),
-                SURFACE_ELEVATED,
-                TEXT_PRIMARY,
-                BORDER_SUBTLE,
-            ),
-            TargetScope::SelectedGame(_) => (
-                "Target: Unset".to_string(),
-                ACCENT_PRIMARY_TINT,
-                ACCENT_PRIMARY,
-                ACCENT_PRIMARY,
-            ),
-        };
-        render_badge_pill(ui, &target_label, target_fill, target_ink, target_border);
-
-        let trigger_text = match script.mode {
-            ScriptMode::VisualBlocks => format!(
-                "Trigger: {}",
-                truncate_display_text(
-                    &script.visual_program.trigger.display_label(),
-                    MAX_TRIGGER_PILL_CHARS,
-                )
-            ),
-            ScriptMode::AdvancedRust => "Trigger: Rust Script".to_string(),
-        };
-        render_badge_pill(
+                TargetScope::SelectedGame(rule) if rule.has_match_criteria() => (
+                    format!(
+                        "Target: {}",
+                        truncate_display_text(&rule.display_name, MAX_TARGET_PILL_CHARS)
+                    ),
+                    palette().surface_elevated,
+                    palette().text_primary,
+                    palette().border_subtle,
+                    GlyphKind::TargetCrosshair,
+                ),
+                TargetScope::SelectedGame(_) => (
+                    "Target: Unset".to_string(),
+                    palette().accent_tint,
+                    palette().accent_primary,
+                    palette().accent_primary,
+                    GlyphKind::WarningTriangle,
+                ),
+            };
+        paint_metadata_glyph_pill(
             ui,
-            &trigger_text,
-            SURFACE_ELEVATED,
-            TEXT_MUTED,
-            BORDER_SUBTLE,
+            target_glyph,
+            &target_label,
+            target_fill,
+            target_ink,
+            target_border,
         );
 
-        let (kill_label, kill_fill, kill_ink, kill_border) = match script.kill_switch_key {
-            Some(key) => (
-                format!("Kill-Switch: {}", key.display_label()),
-                SURFACE_ELEVATED,
-                TEXT_PRIMARY,
-                BORDER_SUBTLE,
-            ),
-            None => (
-                "Kill-Switch: Unset".to_string(),
-                ACCENT_PRIMARY_TINT,
-                ACCENT_PRIMARY,
-                ACCENT_PRIMARY,
-            ),
-        };
-        render_badge_pill(ui, &kill_label, kill_fill, kill_ink, kill_border);
+        let (kill_label, kill_fill, kill_ink, kill_border, kill_glyph) =
+            match script.kill_switch_key {
+                Some(key) => (
+                    format!("Kill-Switch: {}", key.display_label()),
+                    palette().surface_elevated,
+                    palette().text_primary,
+                    palette().border_subtle,
+                    GlyphKind::ShieldKill,
+                ),
+                None => (
+                    "Kill-Switch: Unset".to_string(),
+                    palette().accent_tint,
+                    palette().accent_primary,
+                    palette().accent_primary,
+                    GlyphKind::WarningTriangle,
+                ),
+            };
+        paint_metadata_glyph_pill(
+            ui,
+            kill_glyph,
+            &kill_label,
+            kill_fill,
+            kill_ink,
+            kill_border,
+        );
 
         if let Some(arm_key) = script.arm_toggle_key {
             render_badge_pill(
                 ui,
                 &format!("Arm: {}", arm_key.display_label()),
-                SURFACE_ELEVATED,
-                TEXT_MUTED,
-                BORDER_SUBTLE,
+                palette().surface_elevated,
+                palette().text_muted,
+                palette().border_subtle,
             );
         }
 
-        let mode_label = match script.mode {
-            ScriptMode::VisualBlocks => "Mode: Blocks",
-            ScriptMode::AdvancedRust => "Mode: Rust",
-        };
-        render_badge_pill(ui, mode_label, SURFACE_ELEVATED, TEXT_MUTED, BORDER_SUBTLE);
-
         if runtime_status.is_some_and(|status| status.is_intercept_grab_active) {
-            render_badge_pill(
+            paint_metadata_glyph_pill(
                 ui,
+                GlyphKind::CheckMark,
                 "Intercept Grab Active",
-                STATUS_RUNNING_TINT,
-                STATUS_RUNNING_INK,
-                STATUS_RUNNING,
+                palette().status_running_tint,
+                palette().status_running_ink,
+                palette().status_running,
             );
         }
     });

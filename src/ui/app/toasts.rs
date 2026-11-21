@@ -4,16 +4,16 @@ use egui::{Align2, Area, Button, Color32, CornerRadius, Frame, Id, Margin, Order
 
 use crate::models::{CustomBlockDefinition, ScriptDocument};
 use crate::ui::app::ClickForgeWorkbenchApp;
+use crate::ui::glyphs::{GlyphKind, allocate_and_paint_glyph};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, CORNER_RADIUS_MD_PX, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_TINT,
-    STATUS_RUNNING, STATUS_RUNNING_INK, STATUS_RUNNING_TINT, SURFACE_PANEL, TEXT_MUTED,
-    TEXT_PRIMARY, rich_semibold,
+    CORNER_RADIUS_MD_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, paint_card_top_highlight,
+    palette, rich_semibold,
 };
 
 const STATUS_TOAST_DURATION_MS: u64 = 4_000;
 const TOAST_CLEARANCE_ABOVE_DRAWER_PX: f32 = 14.0;
 const TOAST_RIGHT_MARGIN_PX: f32 = 16.0;
+const TOAST_GLYPH_SIZE_PX: f32 = 13.0;
 
 pub(crate) struct StatusToast {
     pub(crate) message: String,
@@ -98,44 +98,54 @@ impl ClickForgeWorkbenchApp {
             )
             .interactable(true)
             .show(egui_context, |ui| {
-                Frame::NONE
-                    .fill(SURFACE_PANEL)
-                    .stroke(Stroke::new(1.0, ACCENT_PRIMARY))
+                let toast_response = Frame::NONE
+                    .fill(palette().surface_panel)
+                    .stroke(Stroke::new(1.0, palette().accent_primary))
                     .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-                    .shadow(ui.style().visuals.popup_shadow)
+                    .shadow(palette().popup_shadow)
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
+                            allocate_and_paint_glyph(
+                                ui,
+                                TOAST_GLYPH_SIZE_PX,
+                                GlyphKind::WarningTriangle,
+                                palette().accent_primary,
+                            );
                             ui.label(rich_semibold(
                                 format!(
                                     "Custom Rust code will be overwritten ({remaining_seconds}s)"
                                 ),
                                 FONT_SIZE_SMALL_PX,
-                                TEXT_PRIMARY,
+                                palette().text_primary,
                             ));
                             let confirm_button = Button::new(rich_semibold(
                                 "Overwrite & Export",
                                 FONT_SIZE_SMALL_PX,
-                                INK_ON_ACCENT,
+                                palette().accent_ink_on_solid,
                             ))
-                            .fill(ACCENT_PRIMARY)
-                            .stroke(Stroke::new(1.0, ACCENT_PRIMARY))
+                            .fill(palette().accent_primary)
+                            .stroke(Stroke::new(1.0, palette().accent_primary))
                             .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
                             .min_size(vec2(0.0, 22.0));
                             if ui.add(confirm_button).clicked() {
                                 should_confirm = true;
                             }
-                            let dismiss_button =
-                                Button::new(rich_semibold("×", FONT_SIZE_SMALL_PX, TEXT_MUTED))
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE)
-                                    .min_size(vec2(20.0, 22.0));
+                            let dismiss_button = Button::new(rich_semibold(
+                                "×",
+                                FONT_SIZE_SMALL_PX,
+                                palette().text_muted,
+                            ))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(20.0, 22.0));
                             if ui.add(dismiss_button).clicked() {
                                 should_dismiss = true;
                             }
                         });
                     });
+                paint_card_top_highlight(ui.painter(), toast_response.response.rect);
             });
 
         if should_confirm {
@@ -171,7 +181,7 @@ impl ClickForgeWorkbenchApp {
             "workbench_undo_delete_toast",
             toast_offset_y_px,
             &message,
-            BORDER_STRONG,
+            palette().border_strong,
         );
         match outcome {
             UndoToastOutcome::Restore => self.restore_last_deleted_script(),
@@ -212,12 +222,12 @@ impl ClickForgeWorkbenchApp {
                     "Deleted tile '{tile_name}' ({} {script_word} reference it) ({remaining_seconds}s)",
                     entry.affected_script_count
                 ),
-                STATUS_DANGER,
+                palette().status_danger_border,
             )
         } else {
             (
                 format!("Deleted tile '{tile_name}' ({remaining_seconds}s)"),
-                BORDER_STRONG,
+                palette().border_strong,
             )
         };
         let outcome = render_undo_toast_bar(
@@ -245,9 +255,23 @@ impl ClickForgeWorkbenchApp {
         }
 
         let (fill_color, border_color, text_color) = if toast.is_error {
-            (STATUS_DANGER_TINT, STATUS_DANGER, STATUS_DANGER_INK)
+            (
+                palette().status_danger_tint,
+                palette().status_danger_border,
+                palette().status_danger_ink,
+            )
         } else {
-            (STATUS_RUNNING_TINT, STATUS_RUNNING, STATUS_RUNNING_INK)
+            (
+                palette().status_running_tint,
+                palette().status_running,
+                palette().status_running_ink,
+            )
+        };
+
+        let toast_glyph = if toast.is_error {
+            GlyphKind::WarningTriangle
+        } else {
+            GlyphKind::CheckMark
         };
 
         Area::new(Id::unique("workbench_status_toast"))
@@ -258,19 +282,29 @@ impl ClickForgeWorkbenchApp {
             )
             .interactable(false)
             .show(egui_context, |ui| {
-                Frame::NONE
+                let toast_response = Frame::NONE
                     .fill(fill_color)
                     .stroke(Stroke::new(1.0, border_color))
                     .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-                    .shadow(ui.style().visuals.popup_shadow)
+                    .shadow(palette().popup_shadow)
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
-                        ui.label(rich_semibold(
-                            &toast.message,
-                            FONT_SIZE_SMALL_PX,
-                            text_color,
-                        ));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            allocate_and_paint_glyph(
+                                ui,
+                                TOAST_GLYPH_SIZE_PX,
+                                toast_glyph,
+                                text_color,
+                            );
+                            ui.label(rich_semibold(
+                                &toast.message,
+                                FONT_SIZE_SMALL_PX,
+                                text_color,
+                            ));
+                        });
                     });
+                paint_card_top_highlight(ui.painter(), toast_response.response.rect);
             });
     }
 }
@@ -297,35 +331,52 @@ fn render_undo_toast_bar(
         )
         .interactable(true)
         .show(egui_context, |ui| {
-            Frame::NONE
-                .fill(SURFACE_PANEL)
+            let toast_response = Frame::NONE
+                .fill(palette().surface_panel)
                 .stroke(Stroke::new(1.0, border_color))
                 .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-                .shadow(ui.style().visuals.popup_shadow)
+                .shadow(palette().popup_shadow)
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(rich_semibold(message, FONT_SIZE_SMALL_PX, TEXT_PRIMARY));
-                        let undo_button =
-                            Button::new(rich_semibold("Undo", FONT_SIZE_SMALL_PX, ACCENT_PRIMARY))
-                                .fill(ACCENT_PRIMARY_TINT)
-                                .stroke(Stroke::new(1.0, ACCENT_PRIMARY))
-                                .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
-                                .min_size(vec2(0.0, 22.0));
+                        let undo_glyph = if border_color == palette().status_danger_border {
+                            GlyphKind::WarningTriangle
+                        } else {
+                            GlyphKind::LoopArrows
+                        };
+                        allocate_and_paint_glyph(ui, TOAST_GLYPH_SIZE_PX, undo_glyph, border_color);
+                        ui.label(rich_semibold(
+                            message,
+                            FONT_SIZE_SMALL_PX,
+                            palette().text_primary,
+                        ));
+                        let undo_button = Button::new(rich_semibold(
+                            "Undo",
+                            FONT_SIZE_SMALL_PX,
+                            palette().accent_primary,
+                        ))
+                        .fill(palette().accent_tint)
+                        .stroke(Stroke::new(1.0, palette().accent_primary))
+                        .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
+                        .min_size(vec2(0.0, 22.0));
                         if ui.add(undo_button).clicked() {
                             outcome = UndoToastOutcome::Restore;
                         }
-                        let dismiss_button =
-                            Button::new(rich_semibold("×", FONT_SIZE_SMALL_PX, TEXT_MUTED))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .min_size(vec2(20.0, 22.0));
+                        let dismiss_button = Button::new(rich_semibold(
+                            "×",
+                            FONT_SIZE_SMALL_PX,
+                            palette().text_muted,
+                        ))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(20.0, 22.0));
                         if ui.add(dismiss_button).clicked() {
                             outcome = UndoToastOutcome::Dismiss;
                         }
                     });
                 });
+            paint_card_top_highlight(ui.painter(), toast_response.response.rect);
         });
     outcome
 }

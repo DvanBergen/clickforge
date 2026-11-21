@@ -5,8 +5,7 @@ mod visual_tabs;
 use clickforge_sdk::KeyCode;
 use egui::{
     Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout,
-    Margin, Modal, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Theme, Ui, pos2,
-    vec2,
+    Margin, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::models::{
@@ -15,11 +14,9 @@ use crate::models::{
     all_visual_script_blueprints,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX,
     CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
-    FONT_SIZE_SMALL_PX, INK_ON_ACCENT, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED,
-    TEXT_PRIMARY, build_styled_button, font_family_semibold, rich_bold, rich_semibold,
-    truncate_display_text,
+    FONT_SIZE_SMALL_PX, build_styled_button, build_themed_modal, font_family_semibold, palette,
+    rich_bold, rich_semibold, truncate_display_text,
 };
 
 const MODAL_WIDTH_PX: f32 = 780.0;
@@ -163,7 +160,7 @@ pub enum BlueprintsModalAction {
     },
 }
 
-/// Renders the 2-column Forge Slate Blueprints, Starter Tiles, and Rust Snippets gallery modal.
+/// Renders the 2-column Blueprints, Starter Tiles, and Rust Snippets gallery modal.
 pub fn render_blueprints_modal(
     egui_context: &egui::Context,
     state: &mut BlueprintsModalState,
@@ -182,15 +179,7 @@ pub fn render_blueprints_modal(
         return;
     }
 
-    let modal_frame = Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_STRONG))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-        .shadow(egui_context.style_of(Theme::Dark).visuals.window_shadow)
-        .inner_margin(Margin::same(16));
-
-    let modal_response = Modal::new(Id::unique("clickforge_blueprints_gallery_modal"))
-        .frame(modal_frame)
+    let modal_response = build_themed_modal(Id::unique("clickforge_blueprints_gallery_modal"), 16)
         .show(egui_context, |ui| {
             ui.set_width(MODAL_WIDTH_PX);
             render_modal_header_and_tabs(ui, state);
@@ -230,7 +219,7 @@ fn render_modal_header_and_tabs(ui: &mut Ui, state: &mut BlueprintsModalState) {
         ui.label(rich_bold(
             "Blueprints & Snippets",
             FONT_SIZE_HEADING_PX,
-            TEXT_PRIMARY,
+            palette().text_primary,
         ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
@@ -266,9 +255,17 @@ fn render_modal_header_and_tabs(ui: &mut Ui, state: &mut BlueprintsModalState) {
         for (tab_kind, tab_label) in tab_specs {
             let is_active = state.active_tab == tab_kind;
             let (fill_color, border_color, ink_color) = if is_active {
-                (ACCENT_PRIMARY, ACCENT_PRIMARY, INK_ON_ACCENT)
+                (
+                    palette().accent_primary,
+                    palette().accent_primary,
+                    palette().accent_ink_on_solid,
+                )
             } else {
-                (SURFACE_ELEVATED, BORDER_SUBTLE, TEXT_PRIMARY)
+                (
+                    palette().surface_elevated,
+                    palette().border_subtle,
+                    palette().text_primary,
+                )
             };
             let button = build_styled_button(
                 rich_semibold(tab_label, FONT_SIZE_SMALL_PX, ink_color),
@@ -337,11 +334,11 @@ pub(super) fn render_catalog_list_card(
     let (card_rect, response) = ui.allocate_exact_size(vec2(card_width_px, 46.0), Sense::click());
     let is_hovered = response.hovered();
     let (fill_color, border_color) = if is_selected {
-        (SURFACE_HOVER, ACCENT_PRIMARY)
+        (palette().surface_hover, palette().accent_primary)
     } else if is_hovered {
-        (SURFACE_HOVER, BORDER_STRONG)
+        (palette().surface_hover, palette().border_strong)
     } else {
-        (SURFACE_ELEVATED, BORDER_SUBTLE)
+        (palette().surface_elevated, palette().border_subtle)
     };
 
     let painter = ui
@@ -369,7 +366,7 @@ pub(super) fn render_catalog_list_card(
                 card_rect.max.y - 4.0,
             ),
         );
-        painter.rect_filled(accent_rect, CornerRadius::same(2), ACCENT_PRIMARY);
+        painter.rect_filled(accent_rect, CornerRadius::same(2), palette().accent_primary);
     }
 
     let text_left_x_px = card_rect.min.x + 12.0;
@@ -379,7 +376,7 @@ pub(super) fn render_catalog_list_card(
         Align2::LEFT_CENTER,
         display_title,
         FontId::new(FONT_SIZE_SMALL_PX + 0.5, font_family_semibold()),
-        TEXT_PRIMARY,
+        palette().text_primary,
     );
 
     let (badge_fill, badge_ink, badge_border) = badge_palette;
@@ -418,24 +415,24 @@ pub(super) fn render_empty_filter_box(
     has_category: bool,
 ) {
     Frame::NONE
-        .fill(SURFACE_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().surface_elevated)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.label(
                 RichText::new("No items match your active filter.")
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
             );
             ui.add_space(6.0);
             let clear_button = Button::new(rich_semibold(
                 "Clear Filters",
                 FONT_SIZE_SMALL_PX,
-                ACCENT_PRIMARY,
+                palette().accent_primary,
             ))
-            .fill(ACCENT_PRIMARY_TINT)
-            .stroke(Stroke::new(1.0, ACCENT_PRIMARY));
+            .fill(palette().accent_tint)
+            .stroke(Stroke::new(1.0, palette().accent_primary));
             if ui.add(clear_button).clicked() {
                 state.search_query.clear();
                 if has_category {
@@ -448,23 +445,15 @@ pub(super) fn render_empty_filter_box(
 
 pub(super) fn render_no_selection_placeholder(ui: &mut Ui, message: &str) {
     Frame::NONE
-        .fill(SURFACE_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().surface_elevated)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.label(
                 RichText::new(message)
                     .size(FONT_SIZE_BODY_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
             );
         });
-}
-
-pub(super) fn primary_cta_colors(is_enabled: bool) -> (Color32, Color32) {
-    if is_enabled {
-        (ACCENT_PRIMARY, INK_ON_ACCENT)
-    } else {
-        (SURFACE_ELEVATED, TEXT_MUTED)
-    }
 }

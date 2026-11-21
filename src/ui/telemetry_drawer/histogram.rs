@@ -4,13 +4,13 @@ use egui::{
 };
 
 use crate::models::{
-    CustomBlockDefinition, MAX_CUSTOM_BLOCK_CALL_DEPTH, ScriptDocument, ScriptMode,
+    BlockCategory, CustomBlockDefinition, MAX_CUSTOM_BLOCK_CALL_DEPTH, ScriptDocument, ScriptMode,
     ScriptRuntimeStatus, StatementBlock, StatementKind, lookup_custom_block,
 };
+use crate::ui::glyphs::{GlyphKind, allocate_and_paint_glyph};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE, CATEGORY_TIMING, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, STATUS_DANGER_TINT, STATUS_RUNNING_INK, SURFACE_CODE,
-    TEXT_MUTED, TEXT_PRIMARY, rich_mono, rich_semibold,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, category_color, paint_card_top_highlight, palette,
+    rich_mono, rich_semibold,
 };
 
 use super::{
@@ -22,6 +22,7 @@ const HISTOGRAM_CHROME_HEIGHT_PX: f32 = 62.0;
 const HISTOGRAM_AXIS_HEIGHT_PX: f32 = 19.0;
 const HISTOGRAM_INSET_PX: f32 = 6.0;
 const BAR_GAP_PX: f32 = 2.0;
+const HISTOGRAM_GLYPH_SIZE_PX: f32 = 13.0;
 
 /// Extracted timing parameters for the first `WaitRandomGaussian` block in a Visual Blocks script.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,14 +65,25 @@ pub(super) fn render_histogram_column(
     let is_rust_mode = active_script.is_some_and(|script| script.mode == ScriptMode::AdvancedRust);
 
     ui.horizontal(|ui| {
+        allocate_and_paint_glyph(
+            ui,
+            HISTOGRAM_GLYPH_SIZE_PX,
+            GlyphKind::GaussianWave,
+            category_color(BlockCategory::Timing),
+        );
         ui.label(rich_semibold(
             "Gaussian Delay",
             FONT_SIZE_SMALL_PX,
-            TEXT_PRIMARY,
+            palette().text_primary,
         ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let hide =
-                render_small_button(ui, "Hide Histogram", true, Color32::TRANSPARENT, TEXT_MUTED);
+            let hide = render_small_button(
+                ui,
+                "Hide Histogram",
+                true,
+                Color32::TRANSPARENT,
+                palette().text_muted,
+            );
             if hide.clicked() {
                 histogram_cache.is_histogram_hidden = true;
             }
@@ -196,9 +208,9 @@ fn find_first_gaussian_in_statements<'library>(
 }
 
 fn render_empty_histogram_box(ui: &mut Ui, message: &str, plot_height_px: f32) {
-    Frame::NONE
-        .fill(SURFACE_CODE)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+    let box_response = Frame::NONE
+        .fill(palette().surface_code)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
@@ -209,9 +221,10 @@ fn render_empty_histogram_box(ui: &mut Ui, message: &str, plot_height_px: f32) {
             ui.label(
                 RichText::new(message)
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
             );
         });
+    paint_card_top_highlight(ui.painter(), box_response.response.rect);
 }
 
 fn render_invalid_gaussian_range_box(
@@ -235,8 +248,8 @@ fn render_invalid_gaussian_range_box(
     };
 
     let response = Frame::NONE
-        .fill(STATUS_DANGER_TINT)
-        .stroke(Stroke::new(1.0, STATUS_DANGER_INK))
+        .fill(palette().status_danger_tint)
+        .stroke(Stroke::new(1.0, palette().status_danger_ink))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
@@ -246,16 +259,29 @@ fn render_invalid_gaussian_range_box(
             ));
             ui.vertical_centered(|ui| {
                 ui.add_space(6.0);
-                ui.label(rich_semibold(
-                    heading,
-                    FONT_SIZE_SMALL_PX,
-                    STATUS_DANGER_INK,
-                ));
+                ui.horizontal(|ui| {
+                    allocate_and_paint_glyph(
+                        ui,
+                        HISTOGRAM_GLYPH_SIZE_PX,
+                        GlyphKind::WarningTriangle,
+                        palette().status_danger_ink,
+                    );
+                    ui.label(rich_semibold(
+                        heading,
+                        FONT_SIZE_SMALL_PX,
+                        palette().status_danger_ink,
+                    ));
+                });
                 ui.add_space(2.0);
-                ui.label(rich_mono(detail, FONT_SIZE_SMALL_PX - 0.5, TEXT_MUTED));
+                ui.label(rich_mono(
+                    detail,
+                    FONT_SIZE_SMALL_PX - 0.5,
+                    palette().text_muted,
+                ));
             });
         })
         .response;
+    paint_card_top_highlight(ui.painter(), response.rect);
     response.on_hover_text(
         "Histogram preview paused until min offset is less than or equal to max offset.",
     );
@@ -277,10 +303,11 @@ fn paint_histogram_plot(
     painter.rect(
         plot_rect,
         radius,
-        BG_CANVAS,
-        Stroke::new(1.0, BORDER_SUBTLE),
+        palette().bg_canvas,
+        Stroke::new(1.0, palette().border_subtle),
         StrokeKind::Inside,
     );
+    paint_card_top_highlight(&painter, plot_rect);
 
     let bar_bottom_y_px = (plot_rect.max.y - HISTOGRAM_AXIS_HEIGHT_PX).max(plot_rect.min.y + 18.0);
     let bars_rect = Rect::from_min_max(
@@ -294,7 +321,7 @@ fn paint_histogram_plot(
         pos2(bars_rect.min.x, bar_bottom_y_px),
         pos2(bars_rect.max.x, bar_bottom_y_px),
     ];
-    painter.line_segment(baseline, Stroke::new(1.0, BORDER_STRONG));
+    painter.line_segment(baseline, Stroke::new(1.0, palette().border_strong));
 
     if !buckets.is_empty() {
         let max_count = buckets.iter().copied().max().unwrap_or(1).max(1) as f32;
@@ -316,7 +343,7 @@ fn paint_histogram_plot(
             painter.rect_filled(
                 Rect::from_min_max(min_point, max_point),
                 bar_radius,
-                CATEGORY_TIMING,
+                category_color(BlockCategory::Timing),
             );
         }
     }
@@ -328,7 +355,7 @@ fn paint_histogram_plot(
         pos2(mean_x_px, bars_rect.min.y),
         pos2(mean_x_px, bar_bottom_y_px),
     ];
-    painter.line_segment(mean_line, Stroke::new(1.5, ACCENT_PRIMARY));
+    painter.line_segment(mean_line, Stroke::new(1.5, palette().accent_primary));
 
     if let Some(sampled_total_ms) = live_delay_ms {
         let offset_ms = (sampled_total_ms as f64) - (gaussian.base_delay_ms as f64);
@@ -337,7 +364,7 @@ fn paint_histogram_plot(
         painter.circle_filled(
             pos2(sample_x_px, bars_rect.min.y + 4.0),
             3.5,
-            STATUS_RUNNING_INK,
+            palette().status_running_ink,
         );
     }
 
@@ -371,19 +398,35 @@ fn paint_x_axis_ticks(
         let label = format!("{prefix} {}", format_compact_ms(value_ms));
         painter.layout_no_wrap(label, font.clone(), color)
     };
-    let min_galley = layout_tick("min", base_ms + gaussian.min_offset_ms, TEXT_MUTED);
-    let max_galley = layout_tick("max", base_ms + gaussian.max_offset_ms, TEXT_MUTED);
-    let mean_galley = layout_tick("mean", base_ms + gaussian.mean_offset_ms, ACCENT_PRIMARY);
+    let min_galley = layout_tick(
+        "min",
+        base_ms + gaussian.min_offset_ms,
+        palette().text_muted,
+    );
+    let max_galley = layout_tick(
+        "max",
+        base_ms + gaussian.max_offset_ms,
+        palette().text_muted,
+    );
+    let mean_galley = layout_tick(
+        "mean",
+        base_ms + gaussian.mean_offset_ms,
+        palette().accent_primary,
+    );
 
     let tick_y_px = axis_y_px - min_galley.size().y * 0.5;
     let min_width_px = min_galley.size().x;
     let max_width_px = max_galley.size().x;
     let mean_width_px = mean_galley.size().x;
-    painter.galley(pos2(bars_rect.min.x, tick_y_px), min_galley, TEXT_MUTED);
+    painter.galley(
+        pos2(bars_rect.min.x, tick_y_px),
+        min_galley,
+        palette().text_muted,
+    );
     painter.galley(
         pos2(bars_rect.max.x - max_width_px, tick_y_px),
         max_galley,
-        TEXT_MUTED,
+        palette().text_muted,
     );
 
     let min_allowed_x_px = bars_rect.min.x + min_width_px + 8.0;
@@ -391,7 +434,11 @@ fn paint_x_axis_ticks(
     if max_allowed_x_px >= min_allowed_x_px {
         let clamped_x_px =
             (mean_x_px - mean_width_px * 0.5).clamp(min_allowed_x_px, max_allowed_x_px);
-        painter.galley(pos2(clamped_x_px, tick_y_px), mean_galley, ACCENT_PRIMARY);
+        painter.galley(
+            pos2(clamped_x_px, tick_y_px),
+            mean_galley,
+            palette().accent_primary,
+        );
     }
 }
 
@@ -417,7 +464,11 @@ fn render_delay_summary_line(
             compute_delay_sample_stats(recent_delay_samples_ms)
     {
         let summary = format!("n={count}  avg {average_ms:.1} ms  [{min_ms}..{max_ms} ms]");
-        let response = ui.label(rich_mono(summary, FONT_SIZE_SMALL_PX, TEXT_PRIMARY));
+        let response = ui.label(rich_mono(
+            summary,
+            FONT_SIZE_SMALL_PX,
+            palette().text_primary,
+        ));
         if let Some(tooltip) = format_delay_stats_tooltip(recent_delay_samples_ms) {
             response.on_hover_text(tooltip);
         }
@@ -434,8 +485,12 @@ fn render_delay_summary_line(
         ),
         None => "Waiting for live script samples".to_string(),
     };
-    ui.label(rich_mono(idle_text, FONT_SIZE_SMALL_PX, TEXT_MUTED))
-        .on_hover_text("Live timing samples appear once the selected script executes");
+    ui.label(rich_mono(
+        idle_text,
+        FONT_SIZE_SMALL_PX,
+        palette().text_muted,
+    ))
+    .on_hover_text("Live timing samples appear once the selected script executes");
 }
 
 #[cfg(test)]

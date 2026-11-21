@@ -1,9 +1,14 @@
+mod rhythm_preview;
+mod rhythm_simulator;
+#[cfg(test)]
+mod rhythm_simulator_tests;
+mod rhythm_timeline;
 mod tree_mutations;
 mod trigger_hat;
 
 use egui::{
-    Align, Area, Button, Color32, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, ScrollArea, Shape, Stroke, Ui, pos2,
+    Align, Area, Button, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, Pos2, Rect,
+    ScrollArea, Shape, Stroke, Ui, pos2,
 };
 
 use crate::models::{
@@ -16,12 +21,11 @@ use crate::ui::block_node_renderer::{
 };
 use crate::ui::block_palette::{BlockDragPayload, BlockDragState};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, STATUS_DANGER_SOLID,
-    STATUS_DANGER_TINT, SURFACE_ELEVATED, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY,
-    block_visual_colors, custom_block_visual_colors, rich_mono, rich_semibold,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, block_visual_colors,
+    custom_block_visual_colors, palette, rich_mono, rich_semibold, with_alpha,
 };
 
+use rhythm_preview::render_rhythm_preview;
 use tree_mutations::{
     clone_block_slice_with_fresh_ids, clone_block_with_fresh_ids, replace_block_with_slice_in_tree,
 };
@@ -29,10 +33,11 @@ use trigger_hat::render_trigger_hat_block;
 
 const GRID_SPACING_PX: f32 = 22.0;
 const GRID_DOT_RADIUS_PX: f32 = 1.1;
-const GRID_DOT_COLOR: Color32 = Color32::from_rgb(0x2D, 0x34, 0x42);
 const MAX_GRID_COLUMNS: i32 = 140;
 const MAX_GRID_ROWS: i32 = 100;
 const DROP_GLOW_WIDTH_PX: f32 = 7.0;
+const DROP_GLOW_ALPHA: u8 = 72;
+const CANVAS_TOOLBAR_FILL_ALPHA: u8 = 235;
 const DROP_LINE_STROKE_WIDTH_PX: f32 = 3.0;
 const DROP_ENDCAP_RADIUS_PX: f32 = 4.5;
 const GHOST_OFFSET_X_PX: f32 = 14.0;
@@ -71,9 +76,11 @@ pub fn render_block_canvas(
 
     let canvas_rect = ui.available_rect_before_wrap();
     ui.painter_at(canvas_rect)
-        .rect_filled(canvas_rect, 0.0, BG_CANVAS);
+        .rect_filled(canvas_rect, 0.0, palette().bg_canvas);
 
     render_canvas_toolbar(ui, script, validation_report, emitted_actions);
+    ui.add_space(6.0);
+    render_rhythm_preview(ui, &script.id, &script.visual_program, custom_blocks);
     ui.add_space(6.0);
 
     let pointer_pos = ui.input(|input| input.pointer.hover_pos());
@@ -180,13 +187,8 @@ fn render_canvas_toolbar(
         .count();
 
     Frame::NONE
-        .fill(Color32::from_rgba_unmultiplied(
-            SURFACE_PANEL.r(),
-            SURFACE_PANEL.g(),
-            SURFACE_PANEL.b(),
-            235,
-        ))
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(with_alpha(palette().surface_panel, CANVAS_TOOLBAR_FILL_ALPHA))
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
@@ -195,13 +197,13 @@ fn render_canvas_toolbar(
                 ui.label(rich_mono(
                     format!("{block_count} blocks  |  Depth {nesting_depth}"),
                     FONT_SIZE_SMALL_PX,
-                    TEXT_MUTED,
+                    palette().text_muted,
                 ));
 
                 if block_issue_count > 0 {
                     Frame::NONE
-                        .fill(STATUS_DANGER_TINT)
-                        .stroke(Stroke::new(1.0, STATUS_DANGER_SOLID))
+                        .fill(palette().status_danger_tint)
+                        .stroke(Stroke::new(1.0, palette().status_danger_solid))
                         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
                         .inner_margin(Margin::symmetric(6, 1))
                         .show(ui, |ui| {
@@ -213,7 +215,7 @@ fn render_canvas_toolbar(
                             ui.label(rich_semibold(
                                 issue_label,
                                 FONT_SIZE_SMALL_PX,
-                                STATUS_DANGER_INK,
+                                palette().status_danger_ink,
                             ));
                         });
                 }
@@ -223,10 +225,10 @@ fn render_canvas_toolbar(
                     let export_button = Button::new(rich_semibold(
                         "Export to Rust",
                         FONT_SIZE_SMALL_PX,
-                        TEXT_PRIMARY,
+                        palette().text_primary,
                     ))
-                    .fill(SURFACE_ELEVATED)
-                    .stroke(Stroke::new(1.0, BORDER_STRONG))
+                    .fill(palette().surface_elevated)
+                    .stroke(Stroke::new(1.0, palette().border_strong))
                     .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
 
                     if ui
@@ -244,13 +246,13 @@ fn render_canvas_toolbar(
                         "Save Stack as Tile",
                         FONT_SIZE_SMALL_PX,
                         if has_statements {
-                            TEXT_PRIMARY
+                            palette().text_primary
                         } else {
-                            TEXT_MUTED
+                            palette().text_muted
                         },
                     ))
-                    .fill(SURFACE_ELEVATED)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .fill(palette().surface_elevated)
+                    .stroke(Stroke::new(1.0, palette().border_subtle))
                     .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
 
                     let save_tile_response = ui.add_enabled(has_statements, save_tile_button);
@@ -449,19 +451,14 @@ fn paint_drop_indicator_overlay(ui: &Ui, viewport_clip_rect: Rect, drag_state: &
         ))
         .with_clip_rect(viewport_clip_rect);
 
-    let glow_color = Color32::from_rgba_unmultiplied(
-        ACCENT_PRIMARY.r(),
-        ACCENT_PRIMARY.g(),
-        ACCENT_PRIMARY.b(),
-        72,
-    );
+    let glow_color = with_alpha(palette().accent_primary, DROP_GLOW_ALPHA);
     overlay_painter.line_segment(
         [line_left, line_right],
         Stroke::new(DROP_GLOW_WIDTH_PX, glow_color),
     );
     overlay_painter.line_segment(
         [line_left, line_right],
-        Stroke::new(DROP_LINE_STROKE_WIDTH_PX, ACCENT_PRIMARY),
+        Stroke::new(DROP_LINE_STROKE_WIDTH_PX, palette().accent_primary),
     );
 
     let notch_left_x_px = line_left.x + FULL_BLOCK_GEOMETRY.notch_offset_x_px;
@@ -483,13 +480,13 @@ fn paint_drop_indicator_overlay(ui: &Ui, viewport_clip_rect: Rect, drag_state: &
         ];
         overlay_painter.add(Shape::convex_polygon(
             notch_bump,
-            ACCENT_PRIMARY,
+            palette().accent_primary,
             Stroke::NONE,
         ));
     }
 
-    overlay_painter.circle_filled(line_left, DROP_ENDCAP_RADIUS_PX, ACCENT_PRIMARY);
-    overlay_painter.circle_filled(line_right, DROP_ENDCAP_RADIUS_PX, ACCENT_PRIMARY);
+    overlay_painter.circle_filled(line_left, DROP_ENDCAP_RADIUS_PX, palette().accent_primary);
+    overlay_painter.circle_filled(line_right, DROP_ENDCAP_RADIUS_PX, palette().accent_primary);
 }
 
 fn paint_drag_ghost_preview(ui: &Ui, pointer_pos: Option<Pos2>, drag_state: &BlockDragState) {
@@ -533,7 +530,7 @@ fn paint_drag_ghost_preview(ui: &Ui, pointer_pos: Option<Pos2>, drag_state: &Blo
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let title_color = if is_deleting {
-                            STATUS_DANGER_INK
+                            palette().status_danger_ink
                         } else {
                             visual_colors.text_primary
                         };
@@ -546,7 +543,7 @@ fn paint_drag_ghost_preview(ui: &Ui, pointer_pos: Option<Pos2>, drag_state: &Blo
                             ui.label(rich_semibold(
                                 "Release to delete",
                                 FONT_SIZE_SMALL_PX,
-                                TEXT_PRIMARY,
+                                palette().text_primary,
                             ));
                         } else if !summary_text.is_empty() {
                             ui.label(rich_mono(
@@ -560,7 +557,7 @@ fn paint_drag_ghost_preview(ui: &Ui, pointer_pos: Option<Pos2>, drag_state: &Blo
 
             let ghost_rect = ghost_frame.response.rect;
             let (fill_color, border_color) = if is_deleting {
-                (STATUS_DANGER_TINT, STATUS_DANGER_SOLID)
+                (palette().status_danger_tint, palette().status_danger_solid)
             } else {
                 (visual_colors.fill_hover, visual_colors.border)
             };
@@ -592,7 +589,7 @@ fn paint_drag_ghost_preview(ui: &Ui, pointer_pos: Option<Pos2>, drag_state: &Blo
 fn paint_scroll_synced_dot_grid(ui: &Ui) {
     let visible_rect = ui.clip_rect();
     let painter = ui.painter_at(visible_rect);
-    painter.rect_filled(visible_rect, 0.0, BG_CANVAS);
+    painter.rect_filled(visible_rect, 0.0, palette().bg_canvas);
 
     let content_origin = ui.cursor().min;
     let start_column = ((visible_rect.min.x - content_origin.x) / GRID_SPACING_PX).floor() as i32;
@@ -613,7 +610,11 @@ fn paint_scroll_synced_dot_grid(ui: &Ui) {
             if dot_x_px < visible_rect.min.x || dot_x_px > visible_rect.max.x {
                 continue;
             }
-            painter.circle_filled(pos2(dot_x_px, dot_y_px), GRID_DOT_RADIUS_PX, GRID_DOT_COLOR);
+            painter.circle_filled(
+                pos2(dot_x_px, dot_y_px),
+                GRID_DOT_RADIUS_PX,
+                palette().canvas_grid_dot,
+            );
         }
     }
 }

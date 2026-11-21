@@ -15,10 +15,9 @@ use crate::ui::block_node_renderer::{
     MINI_BLOCK_GEOMETRY, build_leaf_block_shapes, build_trigger_hat_shapes,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_PILL_PX,
-    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, SURFACE_ELEVATED, SURFACE_HOVER,
-    TEXT_MUTED, TEXT_PRIMARY, block_visual_colors, category_color, custom_block_swatch_color,
-    font_family_mono_bold, font_family_semibold, rich_semibold,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX,
+    block_visual_colors, category_color, custom_block_swatch_color, font_family_mono_bold,
+    font_family_semibold, palette, rich_semibold,
 };
 
 use custom_tiles::render_custom_tiles_section;
@@ -83,7 +82,7 @@ impl PaletteCategoryFilter {
     }
 
     fn dot_color(self) -> Color32 {
-        self.category().map_or(TEXT_MUTED, category_color)
+        self.category().map_or(palette().text_muted, category_color)
     }
 
     fn matches_category(self, target_category: BlockCategory) -> bool {
@@ -330,12 +329,12 @@ pub fn render_block_palette(
     ui.label(rich_semibold(
         "Block Palette",
         FONT_SIZE_BODY_PX,
-        TEXT_PRIMARY,
+        palette().text_primary,
     ));
     ui.label(
         egui::RichText::new("Click to append or drag to snap")
             .size(FONT_SIZE_SMALL_PX)
-            .color(TEXT_MUTED),
+            .color(palette().text_muted),
     );
     ui.add_space(6.0);
 
@@ -418,11 +417,12 @@ fn render_palette_search_bar(ui: &mut Ui, search_query: &mut String) {
                 .hint_text("Filter blocks..."),
         );
         if has_query {
-            let clear_button = egui::Button::new(rich_semibold("×", FONT_SIZE_BODY_PX, TEXT_MUTED))
-                .fill(SURFACE_ELEVATED)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
-                .min_size(vec2(22.0, 24.0));
+            let clear_button =
+                egui::Button::new(rich_semibold("×", FONT_SIZE_BODY_PX, palette().text_muted))
+                    .fill(palette().surface_elevated)
+                    .stroke(Stroke::new(1.0, palette().border_subtle))
+                    .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
+                    .min_size(vec2(22.0, 24.0));
             if ui
                 .add(clear_button)
                 .on_hover_text("Clear search filter")
@@ -493,11 +493,23 @@ fn render_category_filter_pill(
     let is_selected = *active_filter == candidate_filter;
     let (pill_rect, response) = ui.allocate_exact_size(vec2(pill_width_px, 24.0), Sense::click());
     let (fill_color, border_color, text_color) = if is_selected {
-        (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, TEXT_PRIMARY)
+        (
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().text_primary,
+        )
     } else if response.hovered() {
-        (SURFACE_HOVER, BORDER_STRONG, TEXT_MUTED)
+        (
+            palette().surface_hover,
+            palette().border_strong,
+            palette().text_muted,
+        )
     } else {
-        (SURFACE_ELEVATED, BORDER_SUBTLE, TEXT_MUTED)
+        (
+            palette().surface_elevated,
+            palette().border_subtle,
+            palette().text_muted,
+        )
     };
     ui.painter().rect(
         pill_rect,
@@ -525,9 +537,9 @@ fn render_category_filter_pill(
             count_value.to_string(),
             FontId::new(11.0, font_family_mono_bold()),
             if is_selected {
-                ACCENT_PRIMARY
+                palette().accent_primary
             } else {
-                TEXT_MUTED
+                palette().text_muted
             },
         );
     }
@@ -567,7 +579,11 @@ fn render_palette_section(
             CATEGORY_DOT_RADIUS_PX,
             category_color(category),
         );
-        ui.label(rich_semibold(section_title, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+        ui.label(rich_semibold(
+            section_title,
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ));
     });
     ui.add_space(4.0);
 

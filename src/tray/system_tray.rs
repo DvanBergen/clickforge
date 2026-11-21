@@ -16,15 +16,16 @@ const TRAY_TITLE: &str = "ClickForge";
 const TRAY_ICON_SIZE_PX: i32 = 24;
 const BYTES_PER_ARGB_PIXEL: usize = 4;
 
-// Forge Slate tray palette matching the desktop workbench design system.
-const COLOR_BG_SURFACE: [u8; 4] = [0xFF, 0x18, 0x1B, 0x21];
-const COLOR_BORDER: [u8; 4] = [0xFF, 0x2A, 0x30, 0x3C];
-const COLOR_GLYPH_PRIMARY: [u8; 4] = [0xFF, 0xEC, 0xEF, 0xF4];
-const COLOR_DOT_OUTLINE: [u8; 4] = [0xFF, 0x11, 0x13, 0x17];
-const COLOR_STATUS_MUTED: [u8; 4] = [0xFF, 0x94, 0xA0, 0xB2];
-const COLOR_STATUS_AMBER: [u8; 4] = [0xFF, 0xE5, 0x9A, 0x38];
-const COLOR_STATUS_EMERALD: [u8; 4] = [0xFF, 0x2E, 0xA0, 0x43];
-const COLOR_STATUS_CRIMSON: [u8; 4] = [0xFF, 0xE0, 0x4F, 0x5F];
+// Roast Mocha tray palette (ARGB). The tray icon keeps the dark palette in both app themes
+// because panel trays render on their own desktop-shell surface.
+const COLOR_BG_SURFACE: [u8; 4] = [0xFF, 0x1F, 0x17, 0x12];
+const COLOR_BORDER: [u8; 4] = [0xFF, 0x3E, 0x2F, 0x25];
+const COLOR_GLYPH_PRIMARY: [u8; 4] = [0xFF, 0xF4, 0xEA, 0xDD];
+const COLOR_DOT_OUTLINE: [u8; 4] = [0xFF, 0x17, 0x11, 0x0D];
+const COLOR_STATUS_MUTED: [u8; 4] = [0xFF, 0x8E, 0x7B, 0x6A];
+const COLOR_STATUS_AMBER: [u8; 4] = [0xFF, 0xE3, 0xA8, 0x57];
+const COLOR_STATUS_EMERALD: [u8; 4] = [0xFF, 0x79, 0xAD, 0x5A];
+const COLOR_STATUS_CRIMSON: [u8; 4] = [0xFF, 0xD2, 0x59, 0x6A];
 const COLOR_TRANSPARENT: [u8; 4] = [0x00, 0x00, 0x00, 0x00];
 
 /// Internal `ksni::Tray` implementation for ClickForge's Linux StatusNotifierItem.

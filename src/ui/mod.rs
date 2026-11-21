@@ -7,6 +7,7 @@ pub mod block_node_renderer;
 pub mod block_palette;
 pub mod blueprints_modal;
 pub mod custom_block_modal;
+pub mod glyphs;
 pub mod rust_editor_panel;
 pub mod script_settings_bar;
 pub mod sidebar;
@@ -15,4 +16,4 @@ pub mod telemetry_drawer;
 pub mod theme;
 
 pub use app::{ClickForgeWorkbenchApp, WorkbenchLaunchBundle, WorkbenchTab};
-pub use theme::apply_forge_slate_theme;
+pub use theme::apply_clickforge_themes;

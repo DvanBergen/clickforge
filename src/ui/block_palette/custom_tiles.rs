@@ -3,17 +3,16 @@ use egui::{
     Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 
-use crate::models::{CustomBlockDefinition, MAX_CUSTOM_BLOCKS, StatementKind};
+use crate::models::{BlockCategory, CustomBlockDefinition, MAX_CUSTOM_BLOCKS, StatementKind};
 use crate::ui::block_node_renderer::{MINI_BLOCK_GEOMETRY, build_leaf_block_shapes};
 use crate::ui::block_palette::{
     BlockDragPayload, BlockDragState, CATEGORY_DOT_RADIUS_PX, MINI_BLOCK_HEIGHT_PX, PaletteAction,
     matches_search_query,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, CATEGORY_CUSTOM, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, STATUS_DANGER_SOLID, SURFACE_ELEVATED, TEXT_MUTED,
-    TEXT_PRIMARY, build_styled_button, custom_block_visual_colors, font_family_mono_bold,
-    font_family_semibold, rich_mono, rich_semibold, truncate_display_text,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, build_styled_button, category_color,
+    custom_block_visual_colors, font_family_mono_bold, font_family_semibold, palette, rich_mono,
+    rich_semibold, truncate_display_text,
 };
 
 const NEW_TILE_BUTTON_HEIGHT_PX: f32 = 28.0;
@@ -49,13 +48,20 @@ pub(super) fn render_custom_tiles_section(
 
     ui.horizontal(|ui| {
         let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-        ui.painter()
-            .circle_filled(dot_rect.center(), CATEGORY_DOT_RADIUS_PX, CATEGORY_CUSTOM);
-        ui.label(rich_semibold("My Blocks", FONT_SIZE_SMALL_PX, TEXT_MUTED));
+        ui.painter().circle_filled(
+            dot_rect.center(),
+            CATEGORY_DOT_RADIUS_PX,
+            category_color(BlockCategory::Custom),
+        );
+        ui.label(rich_semibold(
+            "My Blocks",
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ));
         ui.label(rich_mono(
             custom_blocks.len().to_string(),
             FONT_SIZE_SMALL_PX,
-            TEXT_MUTED,
+            palette().text_muted,
         ));
     });
     ui.add_space(4.0);
@@ -141,13 +147,13 @@ fn render_new_custom_tile_button(
             button_label,
             FONT_SIZE_SMALL_PX,
             if can_create_tile {
-                TEXT_PRIMARY
+                palette().text_primary
             } else {
-                TEXT_MUTED
+                palette().text_muted
             },
         ),
-        SURFACE_ELEVATED,
-        BORDER_STRONG,
+        palette().surface_elevated,
+        palette().border_strong,
         CORNER_RADIUS_SM_PX,
         vec2(width_px, NEW_TILE_BUTTON_HEIGHT_PX),
     );
@@ -172,9 +178,17 @@ fn render_starter_tiles_button(
     emitted_actions: &mut Vec<PaletteAction>,
 ) {
     let (fill_color, border_color, text_color) = if is_accent_emphasis {
-        (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY)
+        (
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
+        )
     } else {
-        (SURFACE_ELEVATED, BORDER_STRONG, TEXT_PRIMARY)
+        (
+            palette().surface_elevated,
+            palette().border_strong,
+            palette().text_primary,
+        )
     };
     let starter_button = build_styled_button(
         rich_semibold("Starter Tiles...", FONT_SIZE_SMALL_PX, text_color),
@@ -205,7 +219,7 @@ fn render_custom_tiles_empty_state(
     ui.label(
         RichText::new(empty_hint)
             .size(FONT_SIZE_SMALL_PX)
-            .color(TEXT_MUTED),
+            .color(palette().text_muted),
     );
     if has_no_saved_tiles {
         ui.add_space(6.0);
@@ -354,7 +368,7 @@ fn render_custom_tile_hover_icons(
     let edit_center_x_px =
         delete_rect.min.x - TILE_ACTION_BUTTON_GAP_PX - (TILE_ACTION_BUTTON_SIZE_PX * 0.5);
     let edit_rect = Rect::from_center_size(pos2(edit_center_x_px, center_y_px), icon_size);
-    let idle_fill = Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 86);
+    let idle_fill = palette().block_chip_idle_overlay;
 
     let edit_response = ui
         .interact(
@@ -364,7 +378,7 @@ fn render_custom_tile_hover_icons(
         )
         .on_hover_text("Edit custom tile");
     let edit_fill = if edit_response.hovered() {
-        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 48)
+        palette().block_chip_hover_overlay
     } else {
         idle_fill
     };
@@ -373,7 +387,7 @@ fn render_custom_tile_hover_icons(
         CornerRadius::same(CORNER_RADIUS_SM_PX),
         edit_fill,
     );
-    paint_pencil_icon(ui.painter(), edit_rect.center(), TEXT_PRIMARY);
+    paint_pencil_icon(ui.painter(), edit_rect.center(), palette().text_primary);
     if edit_response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -389,9 +403,12 @@ fn render_custom_tile_hover_icons(
         )
         .on_hover_text("Delete custom tile");
     let (delete_fill, delete_ink) = if delete_response.hovered() {
-        (STATUS_DANGER_SOLID, Color32::WHITE)
+        (
+            palette().status_danger_solid,
+            palette().status_danger_ink_on_solid,
+        )
     } else {
-        (idle_fill, STATUS_DANGER_INK)
+        (idle_fill, palette().status_danger_ink)
     };
     ui.painter().rect_filled(
         delete_rect,

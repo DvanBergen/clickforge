@@ -19,6 +19,7 @@ use crate::ui::rust_editor_panel::RustEditorAction;
 use crate::ui::script_settings_bar::SettingsBarAction;
 use crate::ui::sidebar::SidebarAction;
 use crate::ui::target_picker_modal::TargetPickerAction;
+use crate::ui::theme::active_theme;
 
 pub(crate) use history::VisualProgramHistory;
 
@@ -53,6 +54,13 @@ impl ClickForgeWorkbenchApp {
             egui_context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::S));
         if did_press_save {
             self.save_active_script();
+            return;
+        }
+
+        let did_press_theme_toggle = egui_context
+            .input_mut(|input| input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T));
+        if did_press_theme_toggle {
+            self.queue_theme_toggle();
             return;
         }
 
@@ -173,8 +181,18 @@ impl ClickForgeWorkbenchApp {
                 SidebarAction::QuitApplication => {
                     self.request_clean_quit(egui_context);
                 }
+                SidebarAction::SetTheme(next_theme) => {
+                    self.pending_theme = Some(next_theme);
+                    egui_context.request_repaint();
+                }
             }
         }
+    }
+
+    /// Queues a switch to the opposite theme; `apply_pending_theme` applies it before the sidebar paints.
+    pub(crate) fn queue_theme_toggle(&mut self) {
+        let current_theme = self.pending_theme.unwrap_or_else(active_theme);
+        self.pending_theme = Some(current_theme.toggled());
     }
 
     pub(crate) fn apply_active_dashboard_actions(&mut self, actions: Vec<ActiveDashboardAction>) {

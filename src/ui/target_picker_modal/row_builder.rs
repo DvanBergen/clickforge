@@ -4,10 +4,7 @@ use crate::models::{
     ActiveWindowSnapshot, GameTargetRule, RunningProcessEntry, TargetMatchMode,
     correlate_process_for_window,
 };
-use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_SUBTLE, STATUS_RUNNING_INK, STATUS_RUNNING_TINT,
-    SURFACE_PANEL, TEXT_MUTED, truncate_display_text,
-};
+use crate::ui::theme::{palette, truncate_display_text};
 
 use super::{TargetPickerState, TargetPickerTab, WindowSelectionIdentity};
 
@@ -20,10 +17,32 @@ pub(super) const SELF_APP_TOOLTIP: &str = "Cannot attach a script to ClickForge 
 
 pub(super) type BadgePalette = (Color32, Color32, Color32);
 
-pub(super) const BADGE_ACCENT: BadgePalette = (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY);
-pub(super) const BADGE_RUNNING: BadgePalette =
-    (STATUS_RUNNING_TINT, STATUS_RUNNING_INK, STATUS_RUNNING_INK);
-pub(super) const BADGE_MUTED: BadgePalette = (SURFACE_PANEL, TEXT_MUTED, BORDER_SUBTLE);
+pub(super) fn badge_accent_colors() -> BadgePalette {
+    let theme_palette = palette();
+    (
+        theme_palette.accent_tint,
+        theme_palette.accent_primary,
+        theme_palette.accent_primary,
+    )
+}
+
+pub(super) fn badge_running_colors() -> BadgePalette {
+    let theme_palette = palette();
+    (
+        theme_palette.status_running_tint,
+        theme_palette.status_running_ink,
+        theme_palette.status_running_ink,
+    )
+}
+
+pub(super) fn badge_muted_colors() -> BadgePalette {
+    let theme_palette = palette();
+    (
+        theme_palette.surface_panel,
+        theme_palette.text_muted,
+        theme_palette.border_subtle,
+    )
+}
 
 pub(super) enum PickerRowSource<'slice> {
     Window(&'slice ActiveWindowSnapshot),
@@ -151,13 +170,13 @@ fn build_window_item<'slice>(
 
     let mut badges: Vec<(String, BadgePalette)> = Vec::with_capacity(3);
     if is_self_app {
-        badges.push(("This App".to_string(), BADGE_MUTED));
+        badges.push(("This App".to_string(), badge_muted_colors()));
     }
     if window.is_focused {
-        badges.push(("Focused".to_string(), BADGE_RUNNING));
+        badges.push(("Focused".to_string(), badge_running_colors()));
     }
     if is_steam_or_proton {
-        badges.push(("Steam/Proton".to_string(), BADGE_ACCENT));
+        badges.push(("Steam/Proton".to_string(), badge_accent_colors()));
     }
 
     let app_id = if window.app_id.trim().is_empty() {
@@ -230,13 +249,13 @@ fn build_process_item<'slice>(
 
     let mut badges: Vec<(String, BadgePalette)> = Vec::with_capacity(3);
     if is_self_app {
-        badges.push(("This App".to_string(), BADGE_MUTED));
+        badges.push(("This App".to_string(), badge_muted_colors()));
     }
-    badges.push((format!("PID {pid_string}"), BADGE_MUTED));
+    badges.push((format!("PID {pid_string}"), badge_muted_colors()));
     if let Some(steam_id) = &process.steam_app_id {
-        badges.push((format!("Steam {steam_id}"), BADGE_ACCENT));
+        badges.push((format!("Steam {steam_id}"), badge_accent_colors()));
     } else if process.is_wine_or_proton {
-        badges.push(("Steam/Proton".to_string(), BADGE_ACCENT));
+        badges.push(("Steam/Proton".to_string(), badge_accent_colors()));
     }
 
     let command_tooltip = (!process.command_line.is_empty()).then(|| process.command_line.clone());

@@ -1,19 +1,14 @@
 use clickforge_sdk::KeyCode;
-use egui::{
-    Align, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modal, Modifiers, RichText,
-    Stroke, TextEdit, Theme, Ui, vec2,
-};
+use egui::{Align, Id, Key, Layout, Modifiers, RichText, TextEdit, Ui, vec2};
 
 use crate::models::ScriptMode;
 use crate::models::validation::MAX_SCRIPT_NAME_CHARS;
 use crate::ui::blueprints_modal::BlueprintsModalTab;
-use crate::ui::sidebar::{BADGE_ACCENT, BADGE_HOVER_ACTION, SidebarAction};
+use crate::ui::sidebar::{SidebarAction, badge_accent_colors, badge_hover_action_colors};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX,
     CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
-    FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_RUNNING_INK, SURFACE_ELEVATED, SURFACE_HOVER,
-    SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, build_styled_button, render_badge_pill, rich_bold,
-    rich_mono_bold, rich_semibold,
+    FONT_SIZE_SMALL_PX, add_primary_cta, build_styled_button, build_themed_modal, palette,
+    render_badge_pill, rich_bold, rich_mono_bold, rich_semibold,
 };
 
 const NEW_SCRIPT_MODAL_WIDTH_PX: f32 = 468.0;
@@ -77,21 +72,13 @@ pub fn render_new_script_modal(
         return;
     }
 
-    let modal_frame = Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_STRONG))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-        .shadow(egui_context.style_of(Theme::Dark).visuals.window_shadow)
-        .inner_margin(Margin::same(18));
-
-    let modal_response = Modal::new(Id::unique("new_script_modal"))
-        .frame(modal_frame)
-        .show(egui_context, |ui| {
+    let modal_response =
+        build_themed_modal(Id::unique("new_script_modal"), 18).show(egui_context, |ui| {
             ui.set_width(NEW_SCRIPT_MODAL_WIDTH_PX);
             ui.label(rich_bold(
                 "Create New Script",
                 FONT_SIZE_HEADING_PX,
-                TEXT_PRIMARY,
+                palette().text_primary,
             ));
             render_modal_field_label(ui, "Script Name");
             let name_response = ui.add(
@@ -164,7 +151,11 @@ pub fn script_mode_for_template(template_choice: NewScriptTemplateChoice) -> Scr
 
 fn render_modal_field_label(ui: &mut Ui, label_text: &str) {
     ui.add_space(10.0);
-    ui.label(rich_semibold(label_text, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+    ui.label(rich_semibold(
+        label_text,
+        FONT_SIZE_SMALL_PX,
+        palette().text_muted,
+    ));
     ui.add_space(3.0);
 }
 
@@ -173,14 +164,14 @@ fn render_kill_switch_quick_picker(ui: &mut Ui, selected_kill_switch_key: &mut O
         ui.label(rich_semibold(
             "Hard Kill-Switch Key",
             FONT_SIZE_SMALL_PX,
-            TEXT_MUTED,
+            palette().text_muted,
         ));
         render_badge_pill(
             ui,
             "Required before Save / Enable",
-            SURFACE_ELEVATED,
-            TEXT_MUTED,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().text_muted,
+            palette().border_subtle,
         );
     });
     ui.add_space(4.0);
@@ -190,9 +181,13 @@ fn render_kill_switch_quick_picker(ui: &mut Ui, selected_kill_switch_key: &mut O
         for (candidate_key, chip_label) in KILL_SWITCH_QUICK_PICKS {
             let is_selected = *selected_kill_switch_key == candidate_key;
             let (fill, ink, border) = match (is_selected, candidate_key.is_some()) {
-                (true, true) => BADGE_ACCENT,
-                (true, false) => BADGE_HOVER_ACTION,
-                (false, _) => (SURFACE_ELEVATED, TEXT_MUTED, BORDER_SUBTLE),
+                (true, true) => badge_accent_colors(),
+                (true, false) => badge_hover_action_colors(),
+                (false, _) => (
+                    palette().surface_elevated,
+                    palette().text_muted,
+                    palette().border_subtle,
+                ),
             };
             let label = if candidate_key.is_some() {
                 rich_mono_bold(chip_label, FONT_SIZE_SMALL_PX, ink)
@@ -221,12 +216,12 @@ fn render_kill_switch_quick_picker(ui: &mut Ui, selected_kill_switch_key: &mut O
                 "Pressing {} immediately stops all scripts and releases every input.",
                 chosen_key.display_label()
             ),
-            STATUS_RUNNING_INK,
+            palette().status_running_ink,
         ),
         None => (
             "No Kill-Switch selected. Save, Compile, and Enable stay blocked until one is bound."
                 .to_string(),
-            TEXT_MUTED,
+            palette().text_muted,
         ),
     };
     ui.label(
@@ -239,17 +234,17 @@ fn render_kill_switch_quick_picker(ui: &mut Ui, selected_kill_switch_key: &mut O
 fn render_choice_chip(ui: &mut Ui, label_text: &str, is_selected: bool) -> bool {
     let (fill, border, label) = if is_selected {
         (
-            SURFACE_HOVER,
-            ACCENT_PRIMARY,
-            rich_semibold(label_text, FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
+            palette().surface_hover,
+            palette().accent_primary,
+            rich_semibold(label_text, FONT_SIZE_SMALL_PX, palette().text_primary),
         )
     } else {
         (
-            SURFACE_ELEVATED,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().border_subtle,
             RichText::new(label_text)
                 .size(FONT_SIZE_SMALL_PX)
-                .color(TEXT_MUTED),
+                .color(palette().text_muted),
         )
     };
     ui.add(build_styled_button(
@@ -274,9 +269,13 @@ fn render_new_script_footer_buttons(
 
     ui.horizontal(|ui| {
         let blueprints_button = build_styled_button(
-            rich_semibold("Browse Blueprints...", FONT_SIZE_SMALL_PX, ACCENT_PRIMARY),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
+            rich_semibold(
+                "Browse Blueprints...",
+                FONT_SIZE_SMALL_PX,
+                palette().accent_primary,
+            ),
+            palette().accent_tint,
+            palette().accent_primary,
             CORNER_RADIUS_SM_PX,
             vec2(0.0, 30.0),
         );
@@ -297,23 +296,12 @@ fn render_new_script_footer_buttons(
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (fill, ink) = if can_create {
-                (ACCENT_PRIMARY, INK_ON_ACCENT)
-            } else {
-                (SURFACE_ELEVATED, TEXT_MUTED)
-            };
-            let create = build_styled_button(
-                rich_semibold("Create Script", FONT_SIZE_BODY_PX, ink),
-                fill,
-                Color32::TRANSPARENT,
-                CORNER_RADIUS_SM_PX,
-                vec2(110.0, 30.0),
-            );
-            should_submit |= ui.add_enabled(can_create, create).clicked();
+            should_submit |=
+                add_primary_cta(ui, "Create Script", vec2(110.0, 30.0), can_create).clicked();
             let cancel = build_styled_button(
-                rich_semibold("Cancel", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
-                SURFACE_ELEVATED,
-                BORDER_SUBTLE,
+                rich_semibold("Cancel", FONT_SIZE_BODY_PX, palette().text_primary),
+                palette().surface_elevated,
+                palette().border_subtle,
                 CORNER_RADIUS_SM_PX,
                 vec2(74.0, 30.0),
             );

@@ -9,8 +9,7 @@ use crate::ui::block_node_renderer::geometry::{
 };
 use crate::ui::block_node_renderer::{BlockNavigationSlots, BlockRenderMutation};
 use crate::ui::theme::{
-    CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, STATUS_DANGER_SOLID, TEXT_PRIMARY,
-    font_family_semibold, rich_semibold,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, font_family_semibold, palette, rich_semibold,
 };
 
 const HOVER_ACTION_SIZE_PX: f32 = 20.0;
@@ -86,14 +85,14 @@ pub(super) fn paint_validation_warning_badge(
     ui.painter().circle_filled(
         badge_rect.center(),
         WARNING_BADGE_RADIUS_PX,
-        STATUS_DANGER_SOLID,
+        palette().status_danger_solid,
     );
     ui.painter().text(
         badge_rect.center(),
         Align2::CENTER_CENTER,
         "!",
         FontId::new(11.5, font_family_semibold()),
-        TEXT_PRIMARY,
+        palette().text_primary,
     );
     response.on_hover_text(error_text);
 }
@@ -110,7 +109,7 @@ pub(super) fn render_hover_trailing_actions(
     let duplicate_rect = rects.duplicate_rect;
     let delete_rect = rects.delete_rect;
 
-    let idle_fill = Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 76);
+    let idle_fill = palette().block_chip_idle_overlay;
     let duplicate_response = ui
         .interact(
             duplicate_rect,
@@ -119,7 +118,7 @@ pub(super) fn render_hover_trailing_actions(
         )
         .on_hover_text("Duplicate block");
     let duplicate_fill = if duplicate_response.hovered() {
-        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 44)
+        palette().block_chip_hover_overlay
     } else {
         idle_fill
     };
@@ -128,7 +127,11 @@ pub(super) fn render_hover_trailing_actions(
         CornerRadius::same(CORNER_RADIUS_SM_PX),
         duplicate_fill,
     );
-    paint_duplicate_icon(ui.painter(), duplicate_rect.center(), TEXT_PRIMARY);
+    paint_duplicate_icon(
+        ui.painter(),
+        duplicate_rect.center(),
+        palette().text_primary,
+    );
     if duplicate_response.clicked() {
         mutations.push(BlockRenderMutation::DuplicateBlock {
             block_id,
@@ -144,9 +147,9 @@ pub(super) fn render_hover_trailing_actions(
         )
         .on_hover_text("Delete block");
     let (delete_fill, delete_ink) = if delete_response.hovered() {
-        (STATUS_DANGER_SOLID, TEXT_PRIMARY)
+        (palette().status_danger_solid, palette().text_primary)
     } else {
-        (idle_fill, STATUS_DANGER_INK)
+        (idle_fill, palette().status_danger_ink)
     };
     ui.painter().rect_filled(
         delete_rect,
@@ -168,7 +171,7 @@ pub(super) fn render_block_context_menu(
     mutations: &mut Vec<BlockRenderMutation>,
 ) {
     ui.set_min_width(168.0);
-    if add_menu_item(ui, "Duplicate Block", TEXT_PRIMARY, true) {
+    if add_menu_item(ui, "Duplicate Block", palette().text_primary, true) {
         mutations.push(BlockRenderMutation::DuplicateBlock {
             block_id: block.id,
             insert_slot: navigation_slots.duplicate_slot,
@@ -178,7 +181,7 @@ pub(super) fn render_block_context_menu(
     if add_menu_item(
         ui,
         "Move Up",
-        TEXT_PRIMARY,
+        palette().text_primary,
         navigation_slots.move_up_slot.is_some(),
     ) && let Some(target_slot) = navigation_slots.move_up_slot
     {
@@ -191,7 +194,7 @@ pub(super) fn render_block_context_menu(
     if add_menu_item(
         ui,
         "Move Down",
-        TEXT_PRIMARY,
+        palette().text_primary,
         navigation_slots.move_down_slot.is_some(),
     ) && let Some(target_slot) = navigation_slots.move_down_slot
     {
@@ -208,13 +211,13 @@ pub(super) fn render_block_context_menu(
     } = &block.kind
     {
         let tile_exists = lookup_custom_block(custom_blocks, custom_block_id).is_some();
-        if add_menu_item(ui, "Edit Custom Tile", TEXT_PRIMARY, tile_exists) {
+        if add_menu_item(ui, "Edit Custom Tile", palette().text_primary, tile_exists) {
             mutations.push(BlockRenderMutation::EditCustomBlock(
                 custom_block_id.clone(),
             ));
             ui.close();
         }
-        if add_menu_item(ui, "Unpack Inline", TEXT_PRIMARY, tile_exists) {
+        if add_menu_item(ui, "Unpack Inline", palette().text_primary, tile_exists) {
             mutations.push(BlockRenderMutation::UnpackCustomBlock {
                 block_id: block.id,
                 custom_block_id: custom_block_id.clone(),
@@ -222,13 +225,13 @@ pub(super) fn render_block_context_menu(
             ui.close();
         }
     }
-    if add_menu_item(ui, "Save as Custom Tile...", TEXT_PRIMARY, true) {
+    if add_menu_item(ui, "Save as Custom Tile...", palette().text_primary, true) {
         mutations.push(BlockRenderMutation::SaveBlockAsCustomTile(block.id));
         ui.close();
     }
 
     ui.separator();
-    if add_menu_item(ui, "Delete Block", STATUS_DANGER_INK, true) {
+    if add_menu_item(ui, "Delete Block", palette().status_danger_ink, true) {
         mutations.push(BlockRenderMutation::DeleteBlock(block.id));
         ui.close();
     }

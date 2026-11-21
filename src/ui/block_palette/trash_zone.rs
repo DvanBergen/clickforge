@@ -5,9 +5,8 @@ use egui::{
 
 use crate::ui::block_palette::{BlockDragState, PaletteCategoryFilter};
 use crate::ui::theme::{
-    BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, STATUS_DANGER_SOLID, STATUS_DANGER_TINT,
-    SURFACE_ELEVATED, SURFACE_HOVER, TEXT_PRIMARY, font_family_semibold, rich_semibold,
+    CORNER_RADIUS_MD_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX,
+    font_family_semibold, palette, rich_semibold, with_alpha,
 };
 
 const TRASH_OVERLAY_ALPHA: u8 = 228;
@@ -16,8 +15,8 @@ const TRASH_BANNER_HEIGHT_PX: f32 = 30.0;
 pub(super) fn render_empty_filter_state(ui: &mut Ui, drag_state: &mut BlockDragState) {
     ui.add_space(12.0);
     Frame::NONE
-        .fill(SURFACE_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().surface_elevated)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -26,16 +25,16 @@ pub(super) fn render_empty_filter_state(ui: &mut Ui, drag_state: &mut BlockDragS
                 ui.label(rich_semibold(
                     "No matching blocks",
                     FONT_SIZE_SMALL_PX,
-                    TEXT_PRIMARY,
+                    palette().text_primary,
                 ));
                 ui.add_space(6.0);
                 let reset_button = egui::Button::new(rich_semibold(
                     "Reset Filters",
                     FONT_SIZE_SMALL_PX,
-                    TEXT_PRIMARY,
+                    palette().text_primary,
                 ))
-                .fill(SURFACE_HOVER)
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .fill(palette().surface_hover)
+                .stroke(Stroke::new(1.0, palette().border_strong))
                 .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
                 if ui.add(reset_button).clicked() {
                     drag_state.palette_search_query.clear();
@@ -47,34 +46,33 @@ pub(super) fn render_empty_filter_state(ui: &mut Ui, drag_state: &mut BlockDragS
 
 pub(super) fn paint_palette_trash_overlay(ui: &Ui, palette_rect: Rect) {
     let painter = ui.painter_at(palette_rect);
-    let overlay_fill = Color32::from_rgba_unmultiplied(
-        STATUS_DANGER_TINT.r(),
-        STATUS_DANGER_TINT.g(),
-        STATUS_DANGER_TINT.b(),
-        TRASH_OVERLAY_ALPHA,
-    );
+    let overlay_fill = with_alpha(palette().status_danger_tint, TRASH_OVERLAY_ALPHA);
     painter.rect(
         palette_rect,
         CornerRadius::same(CORNER_RADIUS_MD_PX),
         overlay_fill,
-        Stroke::new(2.0, STATUS_DANGER_SOLID),
+        Stroke::new(2.0, palette().status_danger_solid),
         StrokeKind::Inside,
     );
     let center = palette_rect.center();
-    paint_trash_bin_icon(&painter, pos2(center.x, center.y - 26.0), STATUS_DANGER_INK);
+    paint_trash_bin_icon(
+        &painter,
+        pos2(center.x, center.y - 26.0),
+        palette().status_danger_ink,
+    );
     painter.text(
         pos2(center.x, center.y + 8.0),
         Align2::CENTER_CENTER,
         "Drop here to delete block",
         FontId::new(FONT_SIZE_BODY_PX, font_family_semibold()),
-        TEXT_PRIMARY,
+        palette().text_primary,
     );
     painter.text(
         pos2(center.x, center.y + 28.0),
         Align2::CENTER_CENTER,
         "Release mouse to remove",
         FontId::new(FONT_SIZE_SMALL_PX, egui::FontFamily::Proportional),
-        STATUS_DANGER_INK,
+        palette().status_danger_ink,
     );
 }
 
@@ -90,8 +88,8 @@ pub(super) fn paint_palette_trash_hint_banner(ui: &Ui, palette_rect: Rect) {
     painter.rect(
         banner_rect,
         CornerRadius::same(CORNER_RADIUS_SM_PX),
-        STATUS_DANGER_TINT,
-        Stroke::new(1.0, STATUS_DANGER_SOLID),
+        palette().status_danger_tint,
+        Stroke::new(1.0, palette().status_danger_solid),
         StrokeKind::Inside,
     );
     painter.text(
@@ -99,7 +97,7 @@ pub(super) fn paint_palette_trash_hint_banner(ui: &Ui, palette_rect: Rect) {
         Align2::CENTER_CENTER,
         "Drag block here to delete",
         FontId::new(FONT_SIZE_SMALL_PX, font_family_semibold()),
-        STATUS_DANGER_INK,
+        palette().status_danger_ink,
     );
 }
 

@@ -11,8 +11,7 @@ use crate::ui::block_field_editors::{
     render_mono_text_pill, render_muted_word,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BlockVisualColors, CORNER_RADIUS_PILL_PX,
-    FONT_SIZE_SMALL_PX, rich_mono_bold,
+    BlockVisualColors, CORNER_RADIUS_PILL_PX, FONT_SIZE_SMALL_PX, palette, rich_mono_bold,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,15 +82,15 @@ pub(super) fn render_condition_editor(
                 next_depth,
             );
             Frame::NONE
-                .fill(ACCENT_PRIMARY_TINT)
-                .stroke(Stroke::new(1.0, ACCENT_PRIMARY))
+                .fill(palette().accent_tint)
+                .stroke(Stroke::new(1.0, palette().accent_primary))
                 .corner_radius(CornerRadius::same(CORNER_RADIUS_PILL_PX))
                 .inner_margin(Margin::symmetric(6, 2))
                 .show(ui, |ui| {
                     ui.label(rich_mono_bold(
                         connector,
                         FONT_SIZE_SMALL_PX,
-                        ACCENT_PRIMARY,
+                        palette().accent_primary,
                     ));
                 });
             did_change |= render_nested_condition_chip(

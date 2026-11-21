@@ -6,11 +6,7 @@ use crate::models::{
     ActiveWindowSnapshot, CoordinatorSnapshot, ScriptDocument, ScriptExecutionPhase, ScriptMode,
     ScriptRuntimeStatus, TargetScope, TriggerBlock, ValidationReport,
 };
-use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE, STATUS_DANGER,
-    STATUS_DANGER_INK, STATUS_DANGER_SOLID, STATUS_DANGER_TINT, STATUS_INFO_INK, STATUS_RUNNING,
-    STATUS_RUNNING_INK, STATUS_RUNNING_TINT, SURFACE_PANEL, TEXT_MUTED, truncate_display_text,
-};
+use crate::ui::theme::{palette, truncate_display_text};
 
 pub(crate) const DEFAULT_UINPUT_OFFLINE_HINT: &str = "Unable to open /dev/uinput. Run 'sudo modprobe uinput' or 'sudo scripts/install_udev_rules.sh', then restart ClickForge.";
 pub(crate) const SELF_WINDOW_PAUSE_NOTE: &str =
@@ -20,31 +16,55 @@ const MAX_ERROR_DETAIL_CHARS: usize = 160;
 
 type StatusPalette = (Color32, Color32, Color32, Color32);
 
-const PALETTE_RUNNING: StatusPalette = (
-    STATUS_RUNNING_TINT,
-    STATUS_RUNNING_INK,
-    STATUS_RUNNING,
-    STATUS_RUNNING,
-);
-const PALETTE_WARNING: StatusPalette = (
-    ACCENT_PRIMARY_TINT,
-    ACCENT_PRIMARY,
-    ACCENT_PRIMARY,
-    ACCENT_PRIMARY,
-);
-const PALETTE_DANGER: StatusPalette = (
-    STATUS_DANGER_TINT,
-    STATUS_DANGER_INK,
-    STATUS_DANGER,
-    STATUS_DANGER_SOLID,
-);
-const PALETTE_INFO: StatusPalette = (
-    SURFACE_PANEL,
-    STATUS_INFO_INK,
-    BORDER_STRONG,
-    STATUS_INFO_INK,
-);
-const PALETTE_OFF: StatusPalette = (BG_CANVAS, TEXT_MUTED, BORDER_SUBTLE, BORDER_SUBTLE);
+fn running_status_palette() -> StatusPalette {
+    let theme_palette = palette();
+    (
+        theme_palette.status_running_tint,
+        theme_palette.status_running_ink,
+        theme_palette.status_running,
+        theme_palette.status_running,
+    )
+}
+
+fn warning_status_palette() -> StatusPalette {
+    let theme_palette = palette();
+    (
+        theme_palette.status_warning_tint,
+        theme_palette.status_warning,
+        theme_palette.status_warning,
+        theme_palette.status_warning,
+    )
+}
+
+fn danger_status_palette() -> StatusPalette {
+    let theme_palette = palette();
+    (
+        theme_palette.status_danger_tint,
+        theme_palette.status_danger_ink,
+        theme_palette.status_danger_border,
+        theme_palette.status_danger_solid,
+    )
+}
+
+fn info_status_palette() -> StatusPalette {
+    let theme_palette = palette();
+    (
+        theme_palette.surface_panel,
+        theme_palette.status_info_ink,
+        theme_palette.border_strong,
+        theme_palette.status_info_ink,
+    )
+}
+
+fn off_status_palette() -> StatusPalette {
+    let theme_palette = palette();
+    (
+        theme_palette.bg_canvas,
+        theme_palette.text_muted,
+        theme_palette.border_subtle,
+        theme_palette.border_subtle,
+    )
+}
 
 /// Resolved presentation descriptor for a single script's live execution state.
 #[derive(Debug, Clone)]
@@ -127,7 +147,7 @@ pub(crate) fn classify_script_live_status(
         return ScriptLiveStatusInfo::from_palette(
             "EMERGENCY STOPPED",
             "STOPPED",
-            PALETTE_DANGER,
+            danger_status_palette(),
             "Halted by Kill-Switch or STOP ALL. Click Resume Armed Scripts to re-arm.".to_string(),
             true,
         );
@@ -141,7 +161,7 @@ pub(crate) fn classify_script_live_status(
         return ScriptLiveStatusInfo::from_palette(
             "ARMED & READY",
             "ARMED",
-            PALETTE_RUNNING,
+            running_status_palette(),
             build_armed_explanation(
                 effective_live_script,
                 runtime_status,
@@ -155,7 +175,7 @@ pub(crate) fn classify_script_live_status(
         return ScriptLiveStatusInfo::from_palette(
             "COMPILING",
             "BUILD",
-            PALETTE_INFO,
+            info_status_palette(),
             "Compiling Advanced Rust script in background build cache...".to_string(),
             true,
         );
@@ -184,7 +204,7 @@ pub(crate) fn classify_script_live_status(
         return ScriptLiveStatusInfo::from_palette(
             "SETUP NEEDED",
             "SETUP",
-            PALETTE_WARNING,
+            warning_status_palette(),
             first_issue,
             false,
         );
@@ -194,7 +214,7 @@ pub(crate) fn classify_script_live_status(
         return ScriptLiveStatusInfo::from_palette(
             "OFF",
             "OFF",
-            PALETTE_OFF,
+            off_status_palette(),
             "Turn ON to arm this script.".to_string(),
             false,
         );
@@ -213,7 +233,13 @@ fn classify_running_status(runtime_status: Option<&ScriptRuntimeStatus>) -> Scri
         }
         None => format!("Actively executing ({actions_count} actions sent)"),
     };
-    ScriptLiveStatusInfo::from_palette("RUNNING", "RUNNING", PALETTE_RUNNING, explanation, true)
+    ScriptLiveStatusInfo::from_palette(
+        "RUNNING",
+        "RUNNING",
+        running_status_palette(),
+        explanation,
+        true,
+    )
 }
 
 fn classify_error_status(
@@ -231,7 +257,7 @@ fn classify_error_status(
         .unwrap_or_else(|| {
             "Script stopped with an error. Inspect Telemetry logs for details.".to_string()
         });
-    ScriptLiveStatusInfo::from_palette(card_label, "ERROR", PALETTE_DANGER, detail, true)
+    ScriptLiveStatusInfo::from_palette(card_label, "ERROR", danger_status_palette(), detail, true)
 }
 
 fn classify_waiting_for_focus_status(
@@ -247,7 +273,7 @@ fn classify_waiting_for_focus_status(
     ScriptLiveStatusInfo::from_palette(
         card_label,
         compact_label,
-        PALETTE_WARNING,
+        warning_status_palette(),
         build_waiting_for_game_explanation(effective_live_script, is_paused_for_self_window),
         true,
     )
@@ -264,7 +290,7 @@ fn classify_enabled_script_status(
         ScriptExecutionPhase::Armed => ScriptLiveStatusInfo::from_palette(
             "ARMED & READY",
             "ARMED",
-            PALETTE_RUNNING,
+            running_status_palette(),
             build_armed_explanation(
                 script,
                 runtime_status,
@@ -282,7 +308,7 @@ fn classify_enabled_script_status(
                 return ScriptLiveStatusInfo::from_palette(
                     "ARM TOGGLE OFF",
                     "ARM OFF",
-                    PALETTE_WARNING,
+                    warning_status_palette(),
                     format!("Press {} to arm this script.", arm_key.display_label()),
                     true,
                 );
@@ -298,7 +324,7 @@ fn classify_enabled_script_status(
             ScriptLiveStatusInfo::from_palette(
                 "ARMED & READY",
                 "ARMED",
-                PALETTE_RUNNING,
+                running_status_palette(),
                 build_armed_explanation(
                     script,
                     runtime_status,
@@ -312,7 +338,7 @@ fn classify_enabled_script_status(
         | ScriptExecutionPhase::Error => ScriptLiveStatusInfo::from_palette(
             "OFF",
             "OFF",
-            PALETTE_OFF,
+            off_status_palette(),
             "Turn ON to arm this script.".to_string(),
             false,
         ),
@@ -347,9 +373,9 @@ pub(crate) fn classify_global_engine_state(
                 "All scripts halted and virtual inputs released (stop count: {}). Click Resume Armed Scripts to re-arm {} enabled script(s).",
                 snapshot.emergency_stop_count, enabled_count
             ),
-            bar_color: STATUS_DANGER_SOLID,
-            headline_color: STATUS_DANGER_INK,
-            border_color: STATUS_DANGER,
+            bar_color: palette().status_danger_solid,
+            headline_color: palette().status_danger_ink,
+            border_color: palette().status_danger_border,
             enabled_count,
         };
     }
@@ -358,9 +384,9 @@ pub(crate) fn classify_global_engine_state(
         return GlobalEngineSummary {
             headline: "ALL SCRIPTS OFF",
             subline: "Zero scripts are enabled. Turn ON a script below to arm it.".to_string(),
-            bar_color: BORDER_STRONG,
-            headline_color: TEXT_MUTED,
-            border_color: BORDER_SUBTLE,
+            bar_color: palette().border_strong,
+            headline_color: palette().text_muted,
+            border_color: palette().border_subtle,
             enabled_count,
         };
     }
@@ -383,9 +409,9 @@ pub(crate) fn classify_global_engine_state(
         return GlobalEngineSummary {
             headline: "CLICKING LIVE",
             subline,
-            bar_color: STATUS_RUNNING,
-            headline_color: STATUS_RUNNING_INK,
-            border_color: STATUS_RUNNING,
+            bar_color: palette().status_running,
+            headline_color: palette().status_running_ink,
+            border_color: palette().status_running,
             enabled_count,
         };
     }
@@ -405,9 +431,9 @@ pub(crate) fn classify_global_engine_state(
         return GlobalEngineSummary {
             headline: "ARMED & READY",
             subline,
-            bar_color: STATUS_RUNNING,
-            headline_color: STATUS_RUNNING_INK,
-            border_color: BORDER_STRONG,
+            bar_color: palette().status_running,
+            headline_color: palette().status_running_ink,
+            border_color: palette().border_strong,
             enabled_count,
         };
     }
@@ -437,9 +463,9 @@ pub(crate) fn classify_global_engine_state(
         return GlobalEngineSummary {
             headline,
             subline,
-            bar_color: ACCENT_PRIMARY,
-            headline_color: ACCENT_PRIMARY,
-            border_color: BORDER_STRONG,
+            bar_color: palette().accent_primary,
+            headline_color: palette().accent_primary,
+            border_color: palette().border_strong,
             enabled_count,
         };
     }
@@ -449,9 +475,9 @@ pub(crate) fn classify_global_engine_state(
             headline: "ARM TOGGLE OFF",
             subline: "Enabled scripts are disarmed by their Arm Toggle key. Press the bound Arm key to arm."
                 .to_string(),
-            bar_color: ACCENT_PRIMARY,
-            headline_color: ACCENT_PRIMARY,
-            border_color: BORDER_STRONG,
+            bar_color: palette().accent_primary,
+            headline_color: palette().accent_primary,
+            border_color: palette().border_strong,
             enabled_count,
         };
     }
@@ -460,9 +486,9 @@ pub(crate) fn classify_global_engine_state(
         return GlobalEngineSummary {
             headline: "COMPILING SCRIPT",
             subline: "Building Advanced Rust binary in background cache.".to_string(),
-            bar_color: STATUS_INFO_INK,
-            headline_color: STATUS_INFO_INK,
-            border_color: BORDER_STRONG,
+            bar_color: palette().status_info_ink,
+            headline_color: palette().status_info_ink,
+            border_color: palette().border_strong,
             enabled_count,
         };
     }
@@ -472,9 +498,9 @@ pub(crate) fn classify_global_engine_state(
             headline: "SCRIPT ERROR",
             subline: "One or more enabled scripts stopped with an error. Inspect details below."
                 .to_string(),
-            bar_color: STATUS_DANGER,
-            headline_color: STATUS_DANGER_INK,
-            border_color: STATUS_DANGER,
+            bar_color: palette().status_danger_border,
+            headline_color: palette().status_danger_ink,
+            border_color: palette().status_danger_border,
             enabled_count,
         };
     }
@@ -482,9 +508,9 @@ pub(crate) fn classify_global_engine_state(
     GlobalEngineSummary {
         headline: "ALL SCRIPTS OFF",
         subline: "No scripts are currently armed.".to_string(),
-        bar_color: BORDER_STRONG,
-        headline_color: TEXT_MUTED,
-        border_color: BORDER_SUBTLE,
+        bar_color: palette().border_strong,
+        headline_color: palette().text_muted,
+        border_color: palette().border_subtle,
         enabled_count,
     }
 }

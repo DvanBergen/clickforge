@@ -9,10 +9,8 @@ use crate::ui::script_settings_bar::{
     HEADER_CONTROL_HEIGHT_PX, KeyCaptureTarget, ScriptSettingsBarState, SettingsBarAction,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX,
-    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX,
-    STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_TINT, SURFACE_ELEVATED, SURFACE_PANEL,
-    TEXT_MUTED, TEXT_PRIMARY, build_styled_button, rich_mono, rich_mono_bold, rich_semibold,
+    CORNER_RADIUS_MD_PX, CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX,
+    FONT_SIZE_SMALL_PX, build_styled_button, palette, rich_mono, rich_mono_bold, rich_semibold,
     truncate_display_text,
 };
 
@@ -93,9 +91,9 @@ fn render_target_chip(
     let (chip_text, fill, ink, border, hover_detail) = match target_scope {
         TargetScope::Global => (
             "Scope: Global".to_string(),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().text_primary,
+            palette().border_subtle,
             "Active in any focused window. Click to attach a game window or process.".to_string(),
         ),
         TargetScope::SelectedGame(rule) if rule.has_match_criteria() => (
@@ -103,9 +101,9 @@ fn render_target_chip(
                 "Game: {}",
                 truncate_display_text(&rule.display_name, max_target_chars)
             ),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_STRONG,
+            palette().surface_elevated,
+            palette().text_primary,
+            palette().border_strong,
             format!(
                 "Scoped to '{}'. Click to change target window or process.",
                 rule.display_name
@@ -113,9 +111,9 @@ fn render_target_chip(
         ),
         TargetScope::SelectedGame(_) => (
             "Game: Attach Target...".to_string(),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
             "Selected Game scope needs a target window or process. Click to open Target Picker."
                 .to_string(),
         ),
@@ -146,27 +144,27 @@ fn render_kill_switch_badge(
     {
         (true, _, _) => (
             "Kill: Press key (Esc)".to_string(),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
         ),
         (false, Some(key), true) => (
             format!("Kill: {} (Conflict)", key.display_label()),
-            STATUS_DANGER_TINT,
-            STATUS_DANGER_INK,
-            STATUS_DANGER,
+            palette().status_danger_tint,
+            palette().status_danger_ink,
+            palette().status_danger_border,
         ),
         (false, Some(key), false) => (
             format!("Kill: {}", key.display_label()),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_STRONG,
+            palette().surface_elevated,
+            palette().text_primary,
+            palette().border_strong,
         ),
         (false, None, _) => (
             "Kill: Unset".to_string(),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
         ),
     };
 
@@ -197,21 +195,21 @@ fn render_arm_toggle_badge(
     let (label_text, fill, ink, border) = match (is_capturing, script.arm_toggle_key) {
         (true, _) => (
             "Arm: Press key (Esc)".to_string(),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
         ),
         (false, Some(key)) => (
             format!("Arm: {}", key.display_label()),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().text_primary,
+            palette().border_subtle,
         ),
         (false, None) => (
             "Arm: None".to_string(),
             Color32::TRANSPARENT,
-            TEXT_MUTED,
-            BORDER_SUBTLE,
+            palette().text_muted,
+            palette().border_subtle,
         ),
     };
 
@@ -237,9 +235,9 @@ fn render_arm_toggle_badge(
     if script.arm_toggle_key.is_some()
         && ui
             .add(build_styled_button(
-                rich_semibold("×", FONT_SIZE_SMALL_PX, TEXT_MUTED),
+                rich_semibold("×", FONT_SIZE_SMALL_PX, palette().text_muted),
                 Color32::TRANSPARENT,
-                BORDER_SUBTLE,
+                palette().border_subtle,
                 CORNER_RADIUS_PILL_PX,
                 vec2(22.0, CONTEXT_CHIP_HEIGHT_PX),
             ))
@@ -257,14 +255,14 @@ fn render_options_popover_button(
     emitted_actions: &mut Vec<SettingsBarAction>,
 ) {
     let border_color = if script.intercept_trigger_input || is_export_confirm_pending {
-        BORDER_STRONG
+        palette().border_strong
     } else {
-        BORDER_SUBTLE
+        palette().border_subtle
     };
     let button_response = ui
         .add(build_styled_button(
-            rich_semibold("Options ▾", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-            SURFACE_ELEVATED,
+            rich_semibold("Options ▾", FONT_SIZE_SMALL_PX, palette().text_primary),
+            palette().surface_elevated,
             border_color,
             CORNER_RADIUS_SM_PX,
             vec2(0.0, CONTEXT_CHIP_HEIGHT_PX),
@@ -272,8 +270,8 @@ fn render_options_popover_button(
         .on_hover_text("Trigger interception, scope switching, and Rust export options");
 
     let popover_frame = Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_STRONG))
+        .fill(palette().surface_panel)
+        .stroke(Stroke::new(1.0, palette().border_strong))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
         .shadow(ui.style().visuals.popup_shadow)
         .inner_margin(Margin::same(12));
@@ -296,7 +294,11 @@ fn render_options_popover_body(
 ) {
     let intercept_response = ui.add(Checkbox::new(
         &mut script.intercept_trigger_input,
-        rich_semibold("Intercept Trigger", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
+        rich_semibold(
+            "Intercept Trigger",
+            FONT_SIZE_BODY_PX,
+            palette().text_primary,
+        ),
     ));
     if intercept_response.changed() {
         emitted_actions.push(SettingsBarAction::MarkActiveScriptDirty);
@@ -307,7 +309,7 @@ fn render_options_popover_body(
             "Grabs the physical mouse via EVIOCGRAB while armed and focused so same-button loops work on Wayland/Proton. Auto-releases on focus loss or Kill-Switch.",
         )
         .size(FONT_SIZE_SMALL_PX)
-        .color(TEXT_MUTED),
+        .color(palette().text_muted),
     );
     ui.add_space(8.0);
     ui.separator();
@@ -325,9 +327,9 @@ fn render_options_popover_body(
     };
     if ui
         .add(build_styled_button(
-            rich_semibold(scope_label, FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-            SURFACE_ELEVATED,
-            BORDER_SUBTLE,
+            rich_semibold(scope_label, FONT_SIZE_SMALL_PX, palette().text_primary),
+            palette().surface_elevated,
+            palette().border_subtle,
             CORNER_RADIUS_SM_PX,
             vec2(full_width_px, HEADER_CONTROL_HEIGHT_PX),
         ))
@@ -342,16 +344,16 @@ fn render_options_popover_body(
         let (export_label, export_fill, export_ink, export_border) = if is_export_confirm_pending {
             (
                 "Confirm Overwrite Rust",
-                ACCENT_PRIMARY_TINT,
-                ACCENT_PRIMARY,
-                ACCENT_PRIMARY,
+                palette().accent_tint,
+                palette().accent_primary,
+                palette().accent_primary,
             )
         } else {
             (
                 "Export Visual Blocks to Rust",
-                SURFACE_ELEVATED,
-                TEXT_PRIMARY,
-                BORDER_STRONG,
+                palette().surface_elevated,
+                palette().text_primary,
+                palette().border_strong,
             )
         };
         if ui

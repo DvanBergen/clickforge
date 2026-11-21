@@ -3,9 +3,7 @@ use std::sync::Arc;
 use egui::text::LayoutJob;
 use egui::{Color32, FontId, Galley, TextFormat, Ui};
 
-use crate::ui::theme::{
-    SYNTAX_COMMENT, SYNTAX_KEYWORD, SYNTAX_NUMBER, SYNTAX_STRING, SYNTAX_TYPE, TEXT_PRIMARY,
-};
+use crate::ui::theme::palette;
 
 const RUST_KEYWORDS: [&str; 37] = [
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
@@ -86,12 +84,13 @@ pub(crate) fn build_highlighted_rust_layout_job(
             break;
         }
         let token_text = &remaining_slice[..token_len_bytes];
+        let after_token_slice = &remaining_slice[token_len_bytes..];
         let text_color = match token_kind {
-            RustTokenKind::Comment => SYNTAX_COMMENT,
-            RustTokenKind::StringOrChar => SYNTAX_STRING,
-            RustTokenKind::Identifier => classify_identifier_color(token_text),
-            RustTokenKind::Number => SYNTAX_NUMBER,
-            RustTokenKind::Whitespace | RustTokenKind::Punctuation => TEXT_PRIMARY,
+            RustTokenKind::Comment => palette().syntax_comment,
+            RustTokenKind::StringOrChar => palette().syntax_string,
+            RustTokenKind::Identifier => classify_identifier_color(token_text, after_token_slice),
+            RustTokenKind::Number => palette().syntax_number,
+            RustTokenKind::Whitespace | RustTokenKind::Punctuation => palette().text_primary,
         };
         layout_job.append(
             token_text,
@@ -448,14 +447,20 @@ fn consume_optional_number_suffix(remaining_slice: &str, number_end_byte: usize)
     number_end_byte
 }
 
-fn classify_identifier_color(identifier: &str) -> Color32 {
+fn classify_identifier_color(identifier: &str, after_identifier: &str) -> Color32 {
     if RUST_KEYWORDS.contains(&identifier) {
-        return SYNTAX_KEYWORD;
+        return palette().syntax_keyword;
     }
     if RUST_SDK_TYPES.contains(&identifier) {
-        return SYNTAX_TYPE;
+        return palette().syntax_type;
     }
-    TEXT_PRIMARY
+    if after_identifier.starts_with('!') && !after_identifier.starts_with("!=") {
+        return palette().syntax_macro;
+    }
+    if after_identifier.starts_with('(') {
+        return palette().syntax_function;
+    }
+    palette().text_primary
 }
 
 #[cfg(test)]
@@ -498,15 +503,93 @@ mod tests {
                 .iter()
                 .any(|(_, kind)| *kind == RustTokenKind::StringOrChar)
         );
-        assert_eq!(classify_identifier_color("async"), SYNTAX_KEYWORD);
-        assert_eq!(classify_identifier_color("await"), SYNTAX_KEYWORD);
-        assert_eq!(classify_identifier_color("move"), SYNTAX_KEYWORD);
-        assert_eq!(classify_identifier_color("trait"), SYNTAX_KEYWORD);
-        assert_eq!(classify_identifier_color("type"), SYNTAX_KEYWORD);
-        assert_eq!(classify_identifier_color("unsafe"), SYNTAX_KEYWORD);
-        assert_eq!(classify_identifier_color("Self"), SYNTAX_TYPE);
-        assert_eq!(classify_identifier_color("bool"), SYNTAX_TYPE);
-        assert_eq!(classify_identifier_color("usize"), SYNTAX_TYPE);
-        assert_eq!(classify_identifier_color("ScriptError"), SYNTAX_TYPE);
+        assert_eq!(
+            classify_identifier_color("async", " "),
+            palette().syntax_keyword
+        );
+        assert_eq!(
+            classify_identifier_color("await", ";"),
+            palette().syntax_keyword
+        );
+        assert_eq!(
+            classify_identifier_color("move", " "),
+            palette().syntax_keyword
+        );
+        assert_eq!(
+            classify_identifier_color("trait", " "),
+            palette().syntax_keyword
+        );
+        assert_eq!(
+            classify_identifier_color("type", " "),
+            palette().syntax_keyword
+        );
+        assert_eq!(
+            classify_identifier_color("unsafe", " "),
+            palette().syntax_keyword
+        );
+        assert_eq!(
+            classify_identifier_color("Self", "::"),
+            palette().syntax_type
+        );
+        assert_eq!(
+            classify_identifier_color("bool", ","),
+            palette().syntax_type
+        );
+        assert_eq!(
+            classify_identifier_color("usize", ")"),
+            palette().syntax_type
+        );
+        assert_eq!(
+            classify_identifier_color("ScriptError", ">"),
+            palette().syntax_type
+        );
+    }
+
+    #[test]
+    fn classifier_highlights_macros_and_functions_without_miscoloring_not_equal_or_keywords() {
+        assert_eq!(
+            classify_identifier_color("println", "!(\"hi\")"),
+            palette().syntax_macro
+        );
+        assert_eq!(
+            classify_identifier_color("vec", "![1, 2]"),
+            palette().syntax_macro
+        );
+        assert_eq!(
+            classify_identifier_color("flag", "!= 0"),
+            palette().text_primary
+        );
+        assert_eq!(
+            classify_identifier_color("run_script", "(script_context)"),
+            palette().syntax_function
+        );
+        assert_eq!(
+            classify_identifier_color("mouse_click", "(MouseButton::Left, 12)"),
+            palette().syntax_function
+        );
+        assert_eq!(
+            classify_identifier_color("if", "(ready)"),
+            palette().syntax_keyword
+        );
+        assert_eq!(
+            classify_identifier_color("Some", "(42)"),
+            palette().syntax_type
+        );
+
+        let sample = "fn run_script() { println!(\"ok\"); if flag!=0 { helper(); } }";
+        let job = build_highlighted_rust_layout_job(sample, &FontId::monospace(13.0), 18.0);
+        let section_color = |target: &str| {
+            let offset = job.text.find(target)?;
+            job.sections
+                .iter()
+                .find(|section| {
+                    section.byte_range.start.0 <= offset && offset < section.byte_range.end.0
+                })
+                .map(|section| section.format.color)
+        };
+        assert_eq!(section_color("run_script"), Some(palette().syntax_function));
+        assert_eq!(section_color("println"), Some(palette().syntax_macro));
+        assert_eq!(section_color("flag"), Some(palette().text_primary));
+        assert_eq!(section_color("helper"), Some(palette().syntax_function));
     }
 }

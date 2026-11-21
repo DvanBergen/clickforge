@@ -1,9 +1,9 @@
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
+use egui::{Margin, RichText, Ui, vec2};
 
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX, INK_ON_ACCENT, SURFACE_ELEVATED, SURFACE_PANEL,
-    TEXT_MUTED, TEXT_PRIMARY, build_styled_button, rich_bold, rich_semibold,
+    CORNER_RADIUS_SM_PX, CardTone, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX, add_primary_cta,
+    build_card_frame, build_styled_button, paint_card_top_highlight, palette, rich_bold,
+    rich_semibold,
 };
 
 const EMPTY_ACTION_BUTTON_HEIGHT_PX: f32 = 34.0;
@@ -21,17 +21,14 @@ pub(super) enum EmptyWorkbenchAction {
 pub(super) fn render_empty_workbench_center(ui: &mut Ui) -> Option<EmptyWorkbenchAction> {
     let mut selected_action = None;
     ui.centered_and_justified(|ui| {
-        Frame::NONE
-            .fill(SURFACE_ELEVATED)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
+        let card_response = build_card_frame(CardTone::Resting)
             .inner_margin(Margin::same(28))
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(rich_bold(
                         "No Script Selected",
                         FONT_SIZE_HEADING_PX,
-                        TEXT_PRIMARY,
+                        palette().text_primary,
                     ));
                     ui.add_space(6.0);
                     ui.label(
@@ -39,7 +36,7 @@ pub(super) fn render_empty_workbench_center(ui: &mut Ui) -> Option<EmptyWorkbenc
                             "Create a new Visual Blocks or Advanced Rust script, or start from a curated blueprint.",
                         )
                         .size(FONT_SIZE_BODY_PX)
-                        .color(TEXT_MUTED),
+                        .color(palette().text_muted),
                     );
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
@@ -51,21 +48,25 @@ pub(super) fn render_empty_workbench_center(ui: &mut Ui) -> Option<EmptyWorkbenc
                             ((ui.available_width() - total_row_width_px) * 0.5).max(0.0);
                         ui.add_space(side_pad_px);
 
-                        let new_script_button = build_styled_button(
-                            rich_semibold("+ New Script", FONT_SIZE_BODY_PX, INK_ON_ACCENT),
-                            ACCENT_PRIMARY,
-                            ACCENT_PRIMARY,
-                            CORNER_RADIUS_SM_PX,
+                        if add_primary_cta(
+                            ui,
+                            "+ New Script",
                             vec2(NEW_SCRIPT_BUTTON_WIDTH_PX, EMPTY_ACTION_BUTTON_HEIGHT_PX),
-                        );
-                        if ui.add(new_script_button).clicked() {
+                            true,
+                        )
+                        .clicked()
+                        {
                             selected_action = Some(EmptyWorkbenchAction::OpenNewScriptModal);
                         }
 
                         let blueprints_button = build_styled_button(
-                            rich_semibold("Browse Blueprints...", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
-                            SURFACE_PANEL,
-                            BORDER_STRONG,
+                            rich_semibold(
+                                "Browse Blueprints...",
+                                FONT_SIZE_BODY_PX,
+                                palette().text_primary,
+                            ),
+                            palette().surface_elevated,
+                            palette().border_strong,
                             CORNER_RADIUS_SM_PX,
                             vec2(BLUEPRINTS_BUTTON_WIDTH_PX, EMPTY_ACTION_BUTTON_HEIGHT_PX),
                         );
@@ -81,6 +82,7 @@ pub(super) fn render_empty_workbench_center(ui: &mut Ui) -> Option<EmptyWorkbenc
                     });
                 });
             });
+        paint_card_top_highlight(ui.painter(), card_response.response.rect);
     });
     selected_action
 }

@@ -1,27 +1,27 @@
 mod new_script_modal;
 mod script_row;
+mod theme_toggle;
+mod workspace_tabs;
 
 use std::collections::{HashMap, HashSet};
 
 use clickforge_sdk::KeyCode;
 use egui::{
-    Align, Checkbox, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Rect,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align, Checkbox, Color32, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 use crate::models::{
-    CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptExecutionPhase, TargetScope,
+    AppTheme, CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptExecutionPhase,
+    TargetScope,
 };
 use crate::storage::AppSettings;
 use crate::ui::app::WorkbenchTab;
 use crate::ui::blueprints_modal::BlueprintsModalTab;
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE,
     CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_HEADING_PX, FONT_SIZE_SMALL_PX,
-    STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_TINT, STATUS_INFO_INK, STATUS_RUNNING,
-    STATUS_RUNNING_INK, STATUS_RUNNING_TINT, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL,
-    TEXT_MUTED, TEXT_PRIMARY, build_styled_button, font_family_mono_bold, font_family_semibold,
-    paint_status_dot, rich_bold, rich_mono, rich_mono_bold, rich_semibold,
+    build_styled_button, paint_status_dot, palette, rich_bold, rich_mono, rich_mono_bold,
+    rich_semibold,
 };
 
 pub use new_script_modal::{
@@ -29,6 +29,8 @@ pub use new_script_modal::{
 };
 
 use script_row::render_script_row;
+use theme_toggle::render_theme_toggle_pill;
+use workspace_tabs::render_workspace_tab_switcher;
 
 /// Default sidebar width in logical pixels.
 pub const SIDEBAR_DEFAULT_WIDTH_PX: f32 = 246.0;
@@ -46,32 +48,76 @@ const HEADER_BLUEPRINTS_MIN_WIDTH_PX: f32 = 76.0;
 const FOOTER_RESERVED_HEIGHT_PX: f32 = 58.0;
 const FOOTER_X11_RESERVED_HEIGHT_PX: f32 = 92.0;
 const FOOTER_TOP_SPACING_PX: f32 = 4.0;
+const FOOTER_ITEM_SPACING_X_PX: f32 = 6.0;
 const FOOTER_DOT_RADIUS_PX: f32 = 3.0;
 const FOOTER_QUIT_BUTTON_MIN_WIDTH_PX: f32 = 54.0;
 const FOOTER_QUIT_BUTTON_HEIGHT_PX: f32 = 26.0;
 const WAYLAND_BG_HINT_TOOLTIP: &str = "Keep on another workspace for background mode.";
 const NO_TRAY_TOOLTIP: &str = "System tray service (StatusNotifierWatcher) was not detected.";
-const TAB_SEGMENT_HEIGHT_PX: f32 = 30.0;
-const TAB_SEGMENT_GAP_PX: f32 = 3.0;
-const TAB_ACTIVE_WIDTH_RATIO: f32 = 0.60;
-const TAB_LABEL_FONT_SIZE_PX: f32 = 12.5;
-const TAB_BADGE_FONT_SIZE_PX: f32 = 10.0;
-const TAB_BADGE_HEIGHT_PX: f32 = 17.0;
-const TAB_BADGE_PADDING_X_PX: f32 = 5.0;
-const TAB_LABEL_TO_BADGE_GAP_PX: f32 = 5.0;
-const TAB_INNER_RADIUS_PX: u8 = CORNER_RADIUS_PILL_PX.saturating_sub(3);
-const ROW_HOVER_FILL: Color32 = Color32::from_rgb(0x26, 0x2C, 0x39);
-
 pub(crate) type BadgeColors = (Color32, Color32, Color32);
 
-pub(super) const BADGE_RUNNING: BadgeColors =
-    (STATUS_RUNNING_TINT, STATUS_RUNNING_INK, STATUS_RUNNING);
-pub(crate) const BADGE_ACCENT: BadgeColors = (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY);
-pub(super) const BADGE_DANGER: BadgeColors = (STATUS_DANGER_TINT, STATUS_DANGER_INK, STATUS_DANGER);
-pub(super) const BADGE_INFO: BadgeColors = (SURFACE_PANEL, STATUS_INFO_INK, BORDER_STRONG);
-const BADGE_MUTED: BadgeColors = (SURFACE_PANEL, TEXT_MUTED, BORDER_SUBTLE);
-pub(super) const BADGE_OFF: BadgeColors = (BG_CANVAS, TEXT_MUTED, BORDER_SUBTLE);
-pub(crate) const BADGE_HOVER_ACTION: BadgeColors = (SURFACE_HOVER, TEXT_PRIMARY, BORDER_STRONG);
+pub(super) fn badge_running_colors() -> BadgeColors {
+    let theme_palette = palette();
+    (
+        theme_palette.status_running_tint,
+        theme_palette.status_running_ink,
+        theme_palette.status_running,
+    )
+}
+
+pub(crate) fn badge_accent_colors() -> BadgeColors {
+    let theme_palette = palette();
+    (
+        theme_palette.accent_tint,
+        theme_palette.accent_primary,
+        theme_palette.accent_primary,
+    )
+}
+
+pub(super) fn badge_danger_colors() -> BadgeColors {
+    let theme_palette = palette();
+    (
+        theme_palette.status_danger_tint,
+        theme_palette.status_danger_ink,
+        theme_palette.status_danger_border,
+    )
+}
+
+pub(super) fn badge_info_colors() -> BadgeColors {
+    let theme_palette = palette();
+    (
+        theme_palette.surface_panel,
+        theme_palette.status_info_ink,
+        theme_palette.border_strong,
+    )
+}
+
+fn badge_muted_colors() -> BadgeColors {
+    let theme_palette = palette();
+    (
+        theme_palette.surface_panel,
+        theme_palette.text_muted,
+        theme_palette.border_subtle,
+    )
+}
+
+pub(super) fn badge_off_colors() -> BadgeColors {
+    let theme_palette = palette();
+    (
+        theme_palette.bg_canvas,
+        theme_palette.text_muted,
+        theme_palette.border_subtle,
+    )
+}
+
+pub(crate) fn badge_hover_action_colors() -> BadgeColors {
+    let theme_palette = palette();
+    (
+        theme_palette.surface_hover,
+        theme_palette.text_primary,
+        theme_palette.border_strong,
+    )
+}
 
 /// User actions emitted by the left script sidebar and New Script modal.
 #[derive(Debug, Clone)]
@@ -94,6 +140,7 @@ pub enum SidebarAction {
         kill_switch_key: Option<KeyCode>,
     },
     SetMinimizeToTray(bool),
+    SetTheme(AppTheme),
     QuitApplication,
 }
 
@@ -162,7 +209,7 @@ fn render_x11_minimize_checkbox(
     let mut minimize_to_tray = view_model.settings.minimize_to_tray_on_close;
     let label = RichText::new("Minimize to tray on close")
         .size(FONT_SIZE_SMALL_PX)
-        .color(TEXT_MUTED);
+        .color(palette().text_muted);
     let tray_checkbox = ui.add_enabled(
         view_model.has_system_tray,
         Checkbox::new(&mut minimize_to_tray, label),
@@ -187,18 +234,12 @@ fn render_footer_action_row(
         (false, false) => ("No tray", NO_TRAY_TOOLTIP),
     };
     ui.horizontal(|ui| {
-        if view_model.has_system_tray {
-            paint_status_dot(ui, STATUS_RUNNING, FOOTER_DOT_RADIUS_PX).on_hover_text(tooltip);
-        }
-        let hint_label = RichText::new(status_text)
-            .size(FONT_SIZE_SMALL_PX)
-            .color(TEXT_MUTED);
-        ui.label(hint_label).on_hover_text(tooltip);
+        ui.spacing_mut().item_spacing.x = FOOTER_ITEM_SPACING_X_PX;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let quit_button = build_styled_button(
-                rich_semibold("Quit", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                SURFACE_ELEVATED,
-                BORDER_STRONG,
+                rich_semibold("Quit", FONT_SIZE_SMALL_PX, palette().text_primary),
+                palette().surface_elevated,
+                palette().border_strong,
                 CORNER_RADIUS_SM_PX,
                 vec2(
                     FOOTER_QUIT_BUTTON_MIN_WIDTH_PX,
@@ -214,6 +255,20 @@ fn render_footer_action_row(
             if response.clicked() {
                 emitted_actions.push(SidebarAction::QuitApplication);
             }
+
+            render_theme_toggle_pill(ui, emitted_actions);
+
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if view_model.has_system_tray {
+                    paint_status_dot(ui, palette().status_running, FOOTER_DOT_RADIUS_PX)
+                        .on_hover_text(tooltip);
+                }
+                let hint_label = RichText::new(status_text)
+                    .size(FONT_SIZE_SMALL_PX)
+                    .color(palette().text_muted);
+                ui.add(Label::new(hint_label).truncate())
+                    .on_hover_text(tooltip);
+            });
         });
     });
 }
@@ -231,8 +286,8 @@ fn render_sidebar_header(
         painter.rect(
             mark_rect,
             CornerRadius::same(5),
-            ACCENT_PRIMARY_TINT,
-            Stroke::new(1.0, ACCENT_PRIMARY),
+            palette().accent_tint,
+            Stroke::new(1.0, palette().accent_primary),
             StrokeKind::Inside,
         );
         let center = mark_rect.center();
@@ -244,10 +299,14 @@ fn render_sidebar_header(
         ];
         painter.add(egui::Shape::convex_polygon(
             spark_points,
-            ACCENT_PRIMARY,
+            palette().accent_primary,
             Stroke::NONE,
         ));
-        ui.label(rich_bold("ClickForge", FONT_SIZE_HEADING_PX, TEXT_PRIMARY));
+        ui.label(rich_bold(
+            "ClickForge",
+            FONT_SIZE_HEADING_PX,
+            palette().text_primary,
+        ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             render_engine_status_pill(ui, view_model.snapshot);
         });
@@ -267,9 +326,9 @@ fn render_sidebar_header(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = HEADER_ACTION_BUTTON_GAP_PX;
         let new_button = build_styled_button(
-            rich_semibold("+ New Script", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-            SURFACE_ELEVATED,
-            BORDER_STRONG,
+            rich_semibold("+ New Script", FONT_SIZE_SMALL_PX, palette().text_primary),
+            palette().surface_elevated,
+            palette().border_strong,
             CORNER_RADIUS_SM_PX,
             vec2(new_script_width_px, HEADER_ACTION_BUTTON_HEIGHT_PX),
         );
@@ -282,9 +341,9 @@ fn render_sidebar_header(
         }
 
         let blueprints_button = build_styled_button(
-            rich_semibold("Blueprints", FONT_SIZE_SMALL_PX, ACCENT_PRIMARY),
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
+            rich_semibold("Blueprints", FONT_SIZE_SMALL_PX, palette().accent_primary),
+            palette().accent_tint,
+            palette().accent_primary,
             CORNER_RADIUS_SM_PX,
             vec2(blueprints_width_px, HEADER_ACTION_BUTTON_HEIGHT_PX),
         );
@@ -300,176 +359,6 @@ fn render_sidebar_header(
     });
 }
 
-fn render_workspace_tab_switcher(
-    ui: &mut Ui,
-    view_model: &SidebarViewModel<'_>,
-    emitted_actions: &mut Vec<SidebarAction>,
-) {
-    let (active_pill_text, active_pill_colors) =
-        compute_active_tab_pill(view_model.scripts, view_model.snapshot);
-
-    Frame::NONE
-        .fill(BG_CANVAS)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_PILL_PX))
-        .inner_margin(Margin::same(3))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let inner_width_px = ui.available_width();
-            let active_width_px =
-                ((inner_width_px - TAB_SEGMENT_GAP_PX) * TAB_ACTIVE_WIDTH_RATIO).max(102.0);
-            let editor_width_px = (inner_width_px - TAB_SEGMENT_GAP_PX - active_width_px).max(58.0);
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = TAB_SEGMENT_GAP_PX;
-                let active_response = render_tab_segment(
-                    ui,
-                    active_width_px,
-                    "Active",
-                    Some((&active_pill_text, active_pill_colors)),
-                    view_model.active_tab == WorkbenchTab::Active,
-                    "Live Control Center showing running, armed, and waiting scripts",
-                );
-                if active_response.clicked() && view_model.active_tab != WorkbenchTab::Active {
-                    emitted_actions.push(SidebarAction::SelectTab(WorkbenchTab::Active));
-                }
-
-                let editor_response = render_tab_segment(
-                    ui,
-                    editor_width_px,
-                    "Editor",
-                    None,
-                    view_model.active_tab == WorkbenchTab::Editor,
-                    "Edit Visual Blocks or Advanced Rust code for the selected script",
-                );
-                if editor_response.clicked() && view_model.active_tab != WorkbenchTab::Editor {
-                    emitted_actions.push(SidebarAction::SelectTab(WorkbenchTab::Editor));
-                }
-            });
-        });
-}
-
-fn compute_active_tab_pill(
-    scripts: &[ScriptDocument],
-    snapshot: &CoordinatorSnapshot,
-) -> (String, BadgeColors) {
-    if snapshot.is_emergency_stopped {
-        return ("STOPPED".to_string(), BADGE_DANGER);
-    }
-    let enabled_count = scripts.iter().filter(|script| script.is_enabled).count();
-    if enabled_count == 0 {
-        return ("0".to_string(), BADGE_MUTED);
-    }
-    let has_enabled_phase = |predicate: fn(ScriptExecutionPhase) -> bool| {
-        scripts
-            .iter()
-            .filter(|script| script.is_enabled)
-            .any(|script| {
-                snapshot
-                    .status_for_script(&script.id)
-                    .is_some_and(|status| predicate(status.phase))
-            })
-    };
-    if has_enabled_phase(|phase| {
-        matches!(
-            phase,
-            ScriptExecutionPhase::Running | ScriptExecutionPhase::Armed
-        )
-    }) {
-        return (format!("{enabled_count} ON"), BADGE_RUNNING);
-    }
-    if has_enabled_phase(|phase| phase == ScriptExecutionPhase::Error) {
-        return (format!("{enabled_count} ERR"), BADGE_DANGER);
-    }
-    (format!("{enabled_count} ON"), BADGE_ACCENT)
-}
-
-fn render_tab_segment(
-    ui: &mut Ui,
-    segment_width_px: f32,
-    label_text: &str,
-    badge: Option<(&str, BadgeColors)>,
-    is_selected: bool,
-    tooltip: &str,
-) -> egui::Response {
-    let (segment_rect, response) = ui.allocate_exact_size(
-        vec2(segment_width_px, TAB_SEGMENT_HEIGHT_PX),
-        Sense::click(),
-    );
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let (bg_fill, border_color, label_ink) = if is_selected {
-        (SURFACE_HOVER, ACCENT_PRIMARY, TEXT_PRIMARY)
-    } else if response.hovered() {
-        (ROW_HOVER_FILL, BORDER_SUBTLE, TEXT_PRIMARY)
-    } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT, TEXT_MUTED)
-    };
-
-    let painter = ui.painter();
-    let border_stroke = if border_color == Color32::TRANSPARENT {
-        Stroke::NONE
-    } else {
-        Stroke::new(1.0, border_color)
-    };
-    painter.rect(
-        segment_rect,
-        CornerRadius::same(TAB_INNER_RADIUS_PX),
-        bg_fill,
-        border_stroke,
-        StrokeKind::Inside,
-    );
-
-    let label_font = FontId::new(TAB_LABEL_FONT_SIZE_PX, font_family_semibold());
-    let label_galley = painter.layout_no_wrap(label_text.to_string(), label_font, label_ink);
-    let center_y_px = segment_rect.center().y;
-
-    if let Some((badge_text, (badge_fill, badge_ink, badge_border))) = badge {
-        let badge_font = FontId::new(TAB_BADGE_FONT_SIZE_PX, font_family_mono_bold());
-        let badge_galley = painter.layout_no_wrap(badge_text.to_string(), badge_font, badge_ink);
-        let badge_width_px = badge_galley.size().x + TAB_BADGE_PADDING_X_PX * 2.0;
-        let total_content_width_px =
-            label_galley.size().x + TAB_LABEL_TO_BADGE_GAP_PX + badge_width_px;
-        let content_start_x_px =
-            (segment_rect.center().x - total_content_width_px * 0.5).max(segment_rect.left() + 6.0);
-
-        let label_pos = pos2(
-            content_start_x_px,
-            center_y_px - label_galley.size().y * 0.5,
-        );
-        let badge_left_x_px =
-            content_start_x_px + label_galley.size().x + TAB_LABEL_TO_BADGE_GAP_PX;
-        let badge_rect = Rect::from_min_size(
-            pos2(badge_left_x_px, center_y_px - TAB_BADGE_HEIGHT_PX * 0.5),
-            vec2(badge_width_px, TAB_BADGE_HEIGHT_PX),
-        );
-        let badge_text_pos = pos2(
-            badge_rect.left() + TAB_BADGE_PADDING_X_PX,
-            center_y_px - badge_galley.size().y * 0.5,
-        );
-
-        painter.galley(label_pos, label_galley, label_ink);
-        painter.rect(
-            badge_rect,
-            CornerRadius::same(CORNER_RADIUS_SM_PX),
-            badge_fill,
-            Stroke::new(1.0, badge_border),
-            StrokeKind::Inside,
-        );
-        painter.galley(badge_text_pos, badge_galley, badge_ink);
-    } else {
-        let label_pos = pos2(
-            segment_rect.center().x - label_galley.size().x * 0.5,
-            center_y_px - label_galley.size().y * 0.5,
-        );
-        painter.galley(label_pos, label_galley, label_ink);
-    }
-
-    response.on_hover_text(tooltip)
-}
-
 fn render_engine_status_pill(ui: &mut Ui, snapshot: &CoordinatorSnapshot) {
     let has_phase = |phase| {
         snapshot
@@ -480,15 +369,15 @@ fn render_engine_status_pill(ui: &mut Ui, snapshot: &CoordinatorSnapshot) {
     let input = &snapshot.input_status;
 
     let (label, colors) = if snapshot.is_emergency_stopped {
-        ("STOP", BADGE_DANGER)
+        ("STOP", badge_danger_colors())
     } else if has_phase(ScriptExecutionPhase::Running) {
-        ("LIVE", BADGE_RUNNING)
+        ("LIVE", badge_running_colors())
     } else if has_phase(ScriptExecutionPhase::Armed) {
-        ("ARMED", BADGE_ACCENT)
+        ("ARMED", badge_accent_colors())
     } else if !input.is_evdev_ready || !input.is_uinput_ready {
-        ("CHECK", BADGE_DANGER)
+        ("CHECK", badge_danger_colors())
     } else {
-        ("READY", BADGE_MUTED)
+        ("READY", badge_muted_colors())
     };
 
     let evdev_text = if input.is_evdev_ready {
@@ -536,11 +425,15 @@ fn render_filtered_script_group(
         .collect();
 
     ui.horizontal(|ui| {
-        ui.label(rich_semibold(group_title, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+        ui.label(rich_semibold(
+            group_title,
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ));
         ui.label(rich_mono(
             group_scripts.len().to_string(),
             FONT_SIZE_SMALL_PX,
-            TEXT_MUTED,
+            palette().text_muted,
         ));
     });
     ui.add_space(5.0);
@@ -549,7 +442,7 @@ fn render_filtered_script_group(
         ui.label(
             RichText::new("No scripts in this group")
                 .size(FONT_SIZE_SMALL_PX)
-                .color(TEXT_MUTED),
+                .color(palette().text_muted),
         );
         return;
     }

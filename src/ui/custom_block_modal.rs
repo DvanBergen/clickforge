@@ -1,8 +1,8 @@
 mod step_builder;
 
 use egui::{
-    Align, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modal, Modifiers, Popup, Sense,
-    Stroke, TextEdit, Theme, Ui, vec2,
+    Align, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Popup, Sense, Stroke,
+    TextEdit, Ui, vec2,
 };
 
 use crate::models::{
@@ -10,12 +10,10 @@ use crate::models::{
     StatementBlock, validate_custom_block_definition,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_PILL_PX,
-    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX, FONT_SIZE_SMALL_PX,
-    INK_ON_ACCENT, STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_SOLID, STATUS_DANGER_TINT,
-    STATUS_RUNNING_INK, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY,
-    build_styled_button, custom_block_swatch_color, custom_block_visual_colors, paint_status_dot,
-    rich_bold, rich_mono, rich_semibold, truncate_display_text,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
+    FONT_SIZE_SMALL_PX, add_primary_cta, build_styled_button, build_themed_modal,
+    custom_block_swatch_color, custom_block_visual_colors, paint_status_dot, palette, rich_bold,
+    rich_mono, rich_semibold, truncate_display_text,
 };
 
 use step_builder::render_steps_section;
@@ -140,16 +138,8 @@ pub fn render_custom_block_modal(
     }
 
     let was_popup_open = Popup::is_any_open(egui_context);
-    let modal_frame = Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_STRONG))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-        .shadow(egui_context.style_of(Theme::Dark).visuals.window_shadow)
-        .inner_margin(Margin::same(18));
-
-    let modal_response = Modal::new(Id::unique("custom_block_builder_modal"))
-        .frame(modal_frame)
-        .show(egui_context, |ui| {
+    let modal_response =
+        build_themed_modal(Id::unique("custom_block_builder_modal"), 18).show(egui_context, |ui| {
             ui.set_width(MODAL_WIDTH_PX);
             render_modal_header(ui, modal_state);
             ui.add_space(10.0);
@@ -221,7 +211,11 @@ fn render_modal_header(ui: &mut Ui, modal_state: &CustomBlockModalState) {
     let step_word = if step_count == 1 { "step" } else { "steps" };
 
     ui.horizontal(|ui| {
-        ui.label(rich_bold(heading_text, FONT_SIZE_HEADING_PX, TEXT_PRIMARY));
+        ui.label(rich_bold(
+            heading_text,
+            FONT_SIZE_HEADING_PX,
+            palette().text_primary,
+        ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             Frame::NONE
                 .fill(preview_colors.fill)
@@ -250,13 +244,17 @@ fn render_modal_header(ui: &mut Ui, modal_state: &CustomBlockModalState) {
 fn render_metadata_fields(ui: &mut Ui, modal_state: &mut CustomBlockModalState) {
     let name_char_count = modal_state.draft.name.chars().count();
     let count_color = if name_char_count > MAX_CUSTOM_BLOCK_NAME_CHARS {
-        STATUS_DANGER_INK
+        palette().status_danger_ink
     } else {
-        TEXT_MUTED
+        palette().text_muted
     };
 
     ui.horizontal(|ui| {
-        ui.label(rich_semibold("Tile Name", FONT_SIZE_SMALL_PX, TEXT_MUTED));
+        ui.label(rich_semibold(
+            "Tile Name",
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(rich_mono(
                 format!("{name_char_count}/{MAX_CUSTOM_BLOCK_NAME_CHARS}"),
@@ -281,7 +279,7 @@ fn render_metadata_fields(ui: &mut Ui, modal_state: &mut CustomBlockModalState) 
     ui.label(rich_semibold(
         "Description (optional)",
         FONT_SIZE_SMALL_PX,
-        TEXT_MUTED,
+        palette().text_muted,
     ));
     ui.add_space(3.0);
     ui.add(
@@ -292,7 +290,11 @@ fn render_metadata_fields(ui: &mut Ui, modal_state: &mut CustomBlockModalState) 
 }
 
 fn render_color_swatch_picker(ui: &mut Ui, selected_color: &mut CustomBlockColor) {
-    ui.label(rich_semibold("Tile Color", FONT_SIZE_SMALL_PX, TEXT_MUTED));
+    ui.label(rich_semibold(
+        "Tile Color",
+        FONT_SIZE_SMALL_PX,
+        palette().text_muted,
+    ));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -300,9 +302,17 @@ fn render_color_swatch_picker(ui: &mut Ui, selected_color: &mut CustomBlockColor
             let is_selected = *selected_color == candidate_color;
             let swatch_accent = custom_block_swatch_color(candidate_color);
             let (fill_color, border_color, text_color) = if is_selected {
-                (SURFACE_HOVER, swatch_accent, TEXT_PRIMARY)
+                (
+                    palette().surface_hover,
+                    swatch_accent,
+                    palette().text_primary,
+                )
             } else {
-                (SURFACE_ELEVATED, BORDER_SUBTLE, TEXT_MUTED)
+                (
+                    palette().surface_elevated,
+                    palette().border_subtle,
+                    palette().text_muted,
+                )
             };
 
             let chip_frame = Frame::NONE
@@ -352,13 +362,13 @@ fn render_validation_strip(
             ui.label(rich_semibold(
                 format!("Valid custom tile ({total_block_count} {block_word})."),
                 FONT_SIZE_SMALL_PX,
-                STATUS_RUNNING_INK,
+                palette().status_running_ink,
             ));
         }
         Err(error_message) => {
             Frame::NONE
-                .fill(STATUS_DANGER_TINT)
-                .stroke(Stroke::new(1.0, STATUS_DANGER))
+                .fill(palette().status_danger_tint)
+                .stroke(Stroke::new(1.0, palette().status_danger_border))
                 .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
@@ -366,7 +376,7 @@ fn render_validation_strip(
                     ui.label(rich_semibold(
                         error_message,
                         FONT_SIZE_SMALL_PX,
-                        STATUS_DANGER_INK,
+                        palette().status_danger_ink,
                     ));
                 });
         }
@@ -375,8 +385,8 @@ fn render_validation_strip(
 
 fn render_discard_confirmation_strip(ui: &mut Ui, modal_state: &mut CustomBlockModalState) {
     Frame::NONE
-        .fill(STATUS_DANGER_TINT)
-        .stroke(Stroke::new(1.0, STATUS_DANGER))
+        .fill(palette().status_danger_tint)
+        .stroke(Stroke::new(1.0, palette().status_danger_border))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
@@ -385,14 +395,14 @@ fn render_discard_confirmation_strip(ui: &mut Ui, modal_state: &mut CustomBlockM
                 ui.label(rich_semibold(
                     "Discard unsaved tile changes?",
                     FONT_SIZE_SMALL_PX,
-                    STATUS_DANGER_INK,
+                    palette().status_danger_ink,
                 ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let keep_button = build_styled_button(
-                        rich_semibold("Keep Editing", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                        SURFACE_ELEVATED,
-                        BORDER_STRONG,
+                        rich_semibold("Keep Editing", FONT_SIZE_SMALL_PX, palette().text_primary),
+                        palette().surface_elevated,
+                        palette().border_strong,
                         CORNER_RADIUS_SM_PX,
                         vec2(96.0, 24.0),
                     );
@@ -401,8 +411,12 @@ fn render_discard_confirmation_strip(ui: &mut Ui, modal_state: &mut CustomBlockM
                     }
 
                     let discard_button = build_styled_button(
-                        rich_semibold("Discard", FONT_SIZE_SMALL_PX, Color32::WHITE),
-                        STATUS_DANGER_SOLID,
+                        rich_semibold(
+                            "Discard",
+                            FONT_SIZE_SMALL_PX,
+                            palette().status_danger_ink_on_solid,
+                        ),
+                        palette().status_danger_solid,
                         Color32::TRANSPARENT,
                         CORNER_RADIUS_SM_PX,
                         vec2(72.0, 24.0),
@@ -423,19 +437,7 @@ fn render_modal_footer(
 ) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let (save_fill, save_ink) = if can_save {
-            (ACCENT_PRIMARY, INK_ON_ACCENT)
-        } else {
-            (SURFACE_ELEVATED, TEXT_MUTED)
-        };
-        let save_button = build_styled_button(
-            rich_semibold("Save Custom Tile", FONT_SIZE_BODY_PX, save_ink),
-            save_fill,
-            Color32::TRANSPARENT,
-            CORNER_RADIUS_SM_PX,
-            vec2(138.0, 32.0),
-        );
-        if ui.add_enabled(can_save, save_button).clicked() {
+        if add_primary_cta(ui, "Save Custom Tile", vec2(138.0, 32.0), can_save).clicked() {
             let mut finalized_tile = modal_state.draft.clone();
             finalized_tile.name = finalized_tile.name.trim().to_string();
             finalized_tile.description = finalized_tile.description.trim().to_string();
@@ -445,9 +447,9 @@ fn render_modal_footer(
         }
 
         let cancel_button = build_styled_button(
-            rich_semibold("Cancel", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
-            SURFACE_ELEVATED,
-            BORDER_SUBTLE,
+            rich_semibold("Cancel", FONT_SIZE_BODY_PX, palette().text_primary),
+            palette().surface_elevated,
+            palette().border_subtle,
             CORNER_RADIUS_SM_PX,
             vec2(78.0, 32.0),
         );

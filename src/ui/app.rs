@@ -16,7 +16,7 @@ use tracing::warn;
 use crate::engine::CoordinatorHandle;
 use crate::linux::WindowWatcher;
 use crate::models::{
-    CompileResultSnapshot, CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument,
+    AppTheme, CompileResultSnapshot, CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument,
     ScriptExecutionPhase, ScriptMode, TrayUiEvent, inspect_script_validation_with_custom_blocks,
 };
 use crate::storage::{AppSettings, CustomBlockRepository, ScriptRepository, SettingsStore};
@@ -44,7 +44,9 @@ use crate::ui::sidebar::{
 };
 use crate::ui::target_picker_modal::{TargetPickerState, render_target_picker_modal};
 use crate::ui::telemetry_drawer::{GaussianHistogramCache, render_telemetry_drawer};
-use crate::ui::theme::{BG_CANVAS, SURFACE_PANEL, build_panel_frame, map_egui_key_to_sdk_key};
+use crate::ui::theme::{
+    active_theme, build_panel_frame, map_egui_key_to_sdk_key, palette, switch_egui_theme,
+};
 
 use empty_state::{EmptyWorkbenchAction, render_empty_workbench_center};
 use self_window_guard::evaluate_self_window_guard_from_raw_input;
@@ -110,6 +112,8 @@ pub struct ClickForgeWorkbenchApp {
     pub(crate) last_exported_rust_by_script_id: HashMap<String, String>,
     pub(crate) pending_rust_export_confirm: Option<PendingRustExportConfirm>,
     pub(crate) status_toast: Option<StatusToast>,
+    /// Theme requested by the sidebar toggle or `Ctrl+Shift+T`, applied before the next sidebar paint.
+    pub(crate) pending_theme: Option<AppTheme>,
     pub(crate) last_deleted_script: Option<DeletedScriptUndoEntry>,
     pub(crate) last_deleted_custom_block: Option<DeletedCustomBlockUndoEntry>,
     pub(super) is_pointer_inside_window: bool,
@@ -162,6 +166,7 @@ impl ClickForgeWorkbenchApp {
             last_exported_rust_by_script_id: HashMap::new(),
             pending_rust_export_confirm: None,
             status_toast: None,
+            pending_theme: None,
             last_deleted_script: None,
             last_deleted_custom_block: None,
             is_pointer_inside_window: false,
@@ -211,6 +216,22 @@ impl ClickForgeWorkbenchApp {
             egui_context.send_viewport_cmd(ViewportCommand::Visible(true));
         }
         egui_context.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    /// Applies a queued theme switch before any panel paints, so every frame uses one palette.
+    fn apply_pending_theme(&mut self, ui: &mut Ui) {
+        let Some(next_theme) = self.pending_theme.take() else {
+            return;
+        };
+        if next_theme == active_theme() && self.settings.theme == next_theme {
+            return;
+        }
+        let egui_context = ui.ctx().clone();
+        switch_egui_theme(&egui_context, next_theme);
+        ui.set_style(egui_context.global_style());
+        self.settings.theme = next_theme;
+        self.persist_settings_quietly();
+        egui_context.request_repaint();
     }
 
     fn is_export_confirm_pending_for(&self, script_id: &str) -> bool {
@@ -278,7 +299,7 @@ impl ClickForgeWorkbenchApp {
     fn render_active_workspace(&mut self, ui: &mut Ui) {
         let mut dashboard_actions = Vec::new();
         CentralPanel::default()
-            .frame(build_panel_frame(BG_CANVAS, 12, 10))
+            .frame(build_panel_frame(palette().bg_canvas, 12, 10))
             .show(ui, |ui| {
                 let dashboard_view = ActiveDashboardViewModel {
                     scripts: &self.scripts,
@@ -309,7 +330,7 @@ impl ClickForgeWorkbenchApp {
 
         Panel::top("script_settings_top_bar")
             .resizable(false)
-            .frame(build_panel_frame(SURFACE_PANEL, 14, 10))
+            .frame(build_panel_frame(palette().surface_panel, 14, 10))
             .show(ui, |ui| {
                 let active_script_mut = active_index.map(|index| &mut self.scripts[index]);
                 let bar_state = ScriptSettingsBarState {
@@ -339,7 +360,7 @@ impl ClickForgeWorkbenchApp {
                 .default_size(PALETTE_DEFAULT_WIDTH_PX)
                 .min_size(PALETTE_MIN_WIDTH_PX)
                 .max_size(PALETTE_MAX_WIDTH_PX)
-                .frame(build_panel_frame(SURFACE_PANEL, 10, 10))
+                .frame(build_panel_frame(palette().surface_panel, 10, 10))
                 .show(ui, |ui| {
                     render_block_palette(
                         ui,
@@ -366,7 +387,7 @@ impl ClickForgeWorkbenchApp {
         });
 
         CentralPanel::default()
-            .frame(build_panel_frame(BG_CANVAS, 12, 10))
+            .frame(build_panel_frame(palette().bg_canvas, 12, 10))
             .show(ui, |ui| {
                 let Some(script_index) = active_index_after_chrome else {
                     empty_center_action = render_empty_workbench_center(ui);
@@ -531,6 +552,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
         self.refresh_self_window_active_guard(&egui_context);
         let did_consume_key_capture = self.process_active_key_capture(&egui_context);
         self.process_keyboard_shortcuts(&egui_context, did_consume_key_capture);
+        self.apply_pending_theme(ui);
 
         let mut sidebar_actions = Vec::new();
         Panel::left("scripts_sidebar_panel")
@@ -538,7 +560,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
             .default_size(SIDEBAR_DEFAULT_WIDTH_PX)
             .min_size(SIDEBAR_MIN_WIDTH_PX)
             .max_size(SIDEBAR_MAX_WIDTH_PX)
-            .frame(build_panel_frame(SURFACE_PANEL, 10, 10))
+            .frame(build_panel_frame(palette().surface_panel, 10, 10))
             .show(ui, |ui| {
                 let sidebar_view = SidebarViewModel {
                     active_tab: self.active_tab,
@@ -559,7 +581,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
         if !self.latest_snapshot.input_status.is_uinput_ready {
             Panel::top("uinput_offline_banner_panel")
                 .resizable(false)
-                .frame(build_panel_frame(SURFACE_PANEL, 14, 8))
+                .frame(build_panel_frame(palette().surface_panel, 14, 8))
                 .show(ui, |ui| {
                     render_uinput_offline_banner(ui, &self.latest_snapshot.input_status);
                 });
@@ -569,7 +591,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
         let mut did_toggle_drawer = false;
         let drawer_response = Panel::bottom("telemetry_bottom_drawer")
             .resizable(false)
-            .frame(build_panel_frame(SURFACE_PANEL, 12, 6))
+            .frame(build_panel_frame(palette().surface_panel, 12, 6))
             .show(ui, |ui| {
                 let active_script_ref = active_index_for_drawer.map(|index| &self.scripts[index]);
                 did_toggle_drawer = render_telemetry_drawer(
@@ -608,7 +630,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BG_CANVAS.to_normalized_gamma_f32()
+        palette().bg_canvas.to_normalized_gamma_f32()
     }
 }
 

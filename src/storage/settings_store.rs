@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::models::AppTheme;
 use crate::storage::{
     StorageError, read_json_bounded, resolve_default_config_dir, write_json_atomically,
 };
@@ -43,6 +44,7 @@ pub struct AppSettings {
     pub window_height_px: f32,
     pub last_selected_script_id: Option<String>,
     pub show_gaussian_histogram: bool,
+    pub theme: AppTheme,
 }
 
 impl Default for AppSettings {
@@ -56,6 +58,7 @@ impl Default for AppSettings {
             window_height_px: DEFAULT_WINDOW_HEIGHT_PX,
             last_selected_script_id: None,
             show_gaussian_histogram: true,
+            theme: AppTheme::MochaDark,
         }
     }
 }
@@ -178,6 +181,27 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn settings_theme_field_is_backward_compatible() -> Result<(), serde_json::Error> {
+        let missing_key: AppSettings = serde_json::from_str(r#"{"show_telemetry_drawer":true}"#)?;
+        assert_eq!(missing_key.theme, AppTheme::MochaDark);
+        assert!(missing_key.show_telemetry_drawer);
+
+        let light_theme: AppSettings = serde_json::from_str(r#"{"theme":"nature_light"}"#)?;
+        assert_eq!(light_theme.theme, AppTheme::NatureLight);
+
+        let unknown_theme: AppSettings = serde_json::from_str(
+            r#"{"theme":"bogus","minimize_to_tray_on_close":true,"last_selected_script_id":"script-7"}"#,
+        )?;
+        assert_eq!(unknown_theme.theme, AppTheme::MochaDark);
+        assert!(unknown_theme.minimize_to_tray_on_close);
+        assert_eq!(
+            unknown_theme.last_selected_script_id.as_deref(),
+            Some("script-7")
+        );
         Ok(())
     }
 }

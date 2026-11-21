@@ -1,3 +1,4 @@
+pub mod app_theme;
 mod block_tree;
 pub mod blocks;
 pub mod blueprints;
@@ -9,6 +10,7 @@ pub mod target;
 pub mod validation;
 mod validation_custom;
 
+pub use app_theme::AppTheme;
 pub use blocks::{
     BlockCategory, BlockId, BlockSlotTarget, ComparisonOperator, ConditionExpr,
     MAX_TRIGGER_AND_INPUTS, StatementBlock, StatementKind, TriggerBlock, VisualProgram,

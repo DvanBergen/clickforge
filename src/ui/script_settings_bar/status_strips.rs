@@ -1,18 +1,19 @@
-use egui::{Color32, CornerRadius, Frame, Label, Margin, RichText, Stroke, Ui, vec2};
+use egui::{CornerRadius, Frame, Label, Margin, RichText, Stroke, Ui, vec2};
 
 use crate::models::{CoordinatorSnapshot, ScriptDocument, ValidationIssueCode, ValidationReport};
 use crate::ui::active_dashboard::classify_script_live_status;
+use crate::ui::glyphs::{GlyphKind, allocate_and_paint_glyph};
 use crate::ui::script_settings_bar::{
     HEADER_CONTROL_HEIGHT_PX, INLINE_STRIP_BUTTON_HEIGHT_PX, KeyCaptureTarget, SettingsBarAction,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_PILL_PX,
-    CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_DANGER, STATUS_DANGER_INK,
-    STATUS_DANGER_SOLID, STATUS_DANGER_TINT, SURFACE_ELEVATED, SURFACE_HOVER, TEXT_MUTED,
-    TEXT_PRIMARY, build_styled_button, render_badge_pill, rich_mono_bold, rich_semibold,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, add_primary_button,
+    build_styled_button, paint_card_top_highlight, palette, render_badge_pill, rich_mono_bold,
+    rich_semibold,
 };
 
 const MAX_INLINE_VALIDATION_ISSUES: usize = 2;
+const STRIP_GLYPH_SIZE_PX: f32 = 13.0;
 
 /// Renders the clickable live runtime status pill beside the Editor Enable toggle.
 pub(crate) fn render_editor_live_status_pill(
@@ -61,9 +62,9 @@ pub(crate) fn render_editor_live_status_pill(
         render_badge_pill(
             ui,
             "Unsaved changes",
-            ACCENT_PRIMARY_TINT,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
+            palette().accent_tint,
+            palette().accent_primary,
+            palette().accent_primary,
         );
     }
 }
@@ -87,50 +88,56 @@ pub(crate) fn render_unsaved_live_draft_strip(
         .map(|issue| issue.message.as_str())
         .unwrap_or("Fix draft validation errors before applying.");
 
-    Frame::NONE
-        .fill(ACCENT_PRIMARY_TINT)
-        .stroke(Stroke::new(1.0, ACCENT_PRIMARY))
+    let strip_response = Frame::NONE
+        .fill(palette().accent_tint)
+        .stroke(Stroke::new(1.0, palette().accent_primary))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+                allocate_and_paint_glyph(
+                    ui,
+                    STRIP_GLYPH_SIZE_PX,
+                    GlyphKind::WarningTriangle,
+                    palette().accent_primary,
+                );
                 render_badge_pill(
                     ui,
                     "Unsaved changes",
-                    SURFACE_ELEVATED,
-                    ACCENT_PRIMARY,
-                    ACCENT_PRIMARY,
+                    palette().surface_elevated,
+                    palette().accent_primary,
+                    palette().accent_primary,
                 );
                 ui.add(
                     Label::new(
                         RichText::new(message)
                             .size(FONT_SIZE_SMALL_PX)
-                            .color(TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     )
                     .wrap(),
                 );
-                let save_button = build_styled_button(
-                    rich_semibold(
-                        "Save & Apply",
-                        FONT_SIZE_SMALL_PX,
-                        if is_valid { INK_ON_ACCENT } else { TEXT_MUTED },
-                    ),
-                    if is_valid {
-                        ACCENT_PRIMARY
-                    } else {
-                        SURFACE_ELEVATED
-                    },
-                    if is_valid {
-                        ACCENT_PRIMARY
-                    } else {
-                        BORDER_SUBTLE
-                    },
-                    CORNER_RADIUS_SM_PX,
-                    vec2(0.0, INLINE_STRIP_BUTTON_HEIGHT_PX),
-                );
-                let save_response = ui.add_enabled(is_valid, save_button);
+                let save_response = if is_valid {
+                    add_primary_button(
+                        ui,
+                        rich_semibold(
+                            "Save & Apply",
+                            FONT_SIZE_SMALL_PX,
+                            palette().accent_ink_on_solid,
+                        ),
+                        vec2(0.0, INLINE_STRIP_BUTTON_HEIGHT_PX),
+                    )
+                } else {
+                    let disabled_save = build_styled_button(
+                        rich_semibold("Save & Apply", FONT_SIZE_SMALL_PX, palette().text_muted),
+                        palette().surface_elevated,
+                        palette().border_subtle,
+                        CORNER_RADIUS_SM_PX,
+                        vec2(0.0, INLINE_STRIP_BUTTON_HEIGHT_PX),
+                    );
+                    ui.add_enabled(false, disabled_save)
+                };
                 if save_response.clicked() {
                     emitted_actions.push(SettingsBarAction::SaveActiveScript);
                 }
@@ -140,9 +147,9 @@ pub(crate) fn render_unsaved_live_draft_strip(
                 if can_revert
                     && ui
                         .add(build_styled_button(
-                            rich_semibold("Revert", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                            SURFACE_ELEVATED,
-                            BORDER_STRONG,
+                            rich_semibold("Revert", FONT_SIZE_SMALL_PX, palette().text_primary),
+                            palette().surface_elevated,
+                            palette().border_strong,
                             CORNER_RADIUS_SM_PX,
                             vec2(0.0, INLINE_STRIP_BUTTON_HEIGHT_PX),
                         ))
@@ -153,6 +160,7 @@ pub(crate) fn render_unsaved_live_draft_strip(
                 }
             });
         });
+    paint_card_top_highlight(ui.painter(), strip_response.response.rect);
 }
 
 /// Renders the red Emergency Stop notification strip with a quick Clear Stop button.
@@ -161,30 +169,36 @@ pub(crate) fn render_emergency_stop_banner(
     emergency_stop_count: u64,
     emitted_actions: &mut Vec<SettingsBarAction>,
 ) {
-    Frame::NONE
-        .fill(STATUS_DANGER_TINT)
-        .stroke(Stroke::new(1.0, STATUS_DANGER))
+    let strip_response = Frame::NONE
+        .fill(palette().status_danger_tint)
+        .stroke(Stroke::new(1.0, palette().status_danger_border))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+                allocate_and_paint_glyph(
+                    ui,
+                    STRIP_GLYPH_SIZE_PX,
+                    GlyphKind::ShieldKill,
+                    palette().status_danger_ink,
+                );
                 ui.add(
                     Label::new(rich_semibold(
                         format!(
                             "Emergency Stop active (count: {emergency_stop_count}). All scripts are halted and inputs released."
                         ),
                         FONT_SIZE_SMALL_PX,
-                        STATUS_DANGER_INK,
+                        palette().status_danger_ink,
                     ))
                     .wrap(),
                 );
                 if ui
                     .add(build_styled_button(
-                        rich_semibold("Clear Stop", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                        SURFACE_ELEVATED,
-                        BORDER_STRONG,
+                        rich_semibold("Clear Stop", FONT_SIZE_SMALL_PX, palette().text_primary),
+                        palette().surface_elevated,
+                        palette().border_strong,
                         CORNER_RADIUS_SM_PX,
                         vec2(0.0, INLINE_STRIP_BUTTON_HEIGHT_PX),
                     ))
@@ -194,6 +208,7 @@ pub(crate) fn render_emergency_stop_banner(
                 }
             });
         });
+    paint_card_top_highlight(ui.painter(), strip_response.response.rect);
 }
 
 /// Renders the inline validation/setup guidance strip with one-click remediation buttons.
@@ -216,25 +231,25 @@ pub(crate) fn render_inline_setup_strip(
     let (strip_fill, strip_border, badge_label, badge_fill, badge_ink, badge_border) =
         if is_setup_only {
             (
-                SURFACE_ELEVATED,
-                BORDER_STRONG,
+                palette().surface_elevated,
+                palette().border_strong,
                 "Setup",
-                ACCENT_PRIMARY_TINT,
-                ACCENT_PRIMARY,
-                ACCENT_PRIMARY,
+                palette().accent_tint,
+                palette().accent_primary,
+                palette().accent_primary,
             )
         } else {
             (
-                STATUS_DANGER_TINT,
-                STATUS_DANGER,
+                palette().status_danger_tint,
+                palette().status_danger_border,
                 "Safety Gate",
-                STATUS_DANGER_SOLID,
-                Color32::WHITE,
-                STATUS_DANGER_SOLID,
+                palette().status_danger_solid,
+                palette().status_danger_ink_on_solid,
+                palette().status_danger_solid,
             )
         };
 
-    Frame::NONE
+    let strip_response = Frame::NONE
         .fill(strip_fill)
         .stroke(Stroke::new(1.0, strip_border))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
@@ -243,12 +258,18 @@ pub(crate) fn render_inline_setup_strip(
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+                let (strip_glyph, strip_glyph_color) = if is_setup_only {
+                    (GlyphKind::Sliders, palette().accent_primary)
+                } else {
+                    (GlyphKind::WarningTriangle, palette().status_danger_ink)
+                };
+                allocate_and_paint_glyph(ui, STRIP_GLYPH_SIZE_PX, strip_glyph, strip_glyph_color);
                 render_badge_pill(ui, badge_label, badge_fill, badge_ink, badge_border);
                 let summary_response = ui.add(
                     Label::new(
                         RichText::new(build_concise_validation_summary(validation_report))
                             .size(FONT_SIZE_SMALL_PX)
-                            .color(TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     )
                     .wrap(),
                 );
@@ -258,9 +279,13 @@ pub(crate) fn render_inline_setup_strip(
                 if needs_kill_switch
                     && ui
                         .add(build_styled_button(
-                            rich_semibold("Bind Kill-Switch", FONT_SIZE_SMALL_PX, ACCENT_PRIMARY),
-                            ACCENT_PRIMARY_TINT,
-                            ACCENT_PRIMARY,
+                            rich_semibold(
+                                "Bind Kill-Switch",
+                                FONT_SIZE_SMALL_PX,
+                                palette().accent_primary,
+                            ),
+                            palette().accent_tint,
+                            palette().accent_primary,
                             CORNER_RADIUS_SM_PX,
                             vec2(0.0, INLINE_STRIP_BUTTON_HEIGHT_PX),
                         ))
@@ -273,9 +298,13 @@ pub(crate) fn render_inline_setup_strip(
                 if needs_target
                     && ui
                         .add(build_styled_button(
-                            rich_semibold("Attach Target", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                            SURFACE_HOVER,
-                            BORDER_STRONG,
+                            rich_semibold(
+                                "Attach Target",
+                                FONT_SIZE_SMALL_PX,
+                                palette().text_primary,
+                            ),
+                            palette().surface_hover,
+                            palette().border_strong,
                             CORNER_RADIUS_SM_PX,
                             vec2(0.0, INLINE_STRIP_BUTTON_HEIGHT_PX),
                         ))
@@ -285,6 +314,7 @@ pub(crate) fn render_inline_setup_strip(
                 }
             });
         });
+    paint_card_top_highlight(ui.painter(), strip_response.response.rect);
 }
 
 /// Returns true if the script's Kill-Switch key collides with any trigger, arm, or action key.

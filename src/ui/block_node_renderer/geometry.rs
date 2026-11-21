@@ -2,7 +2,7 @@ use egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, epaint::PathShape, pos2,
 };
 
-use crate::ui::theme::BG_CANVAS;
+use crate::ui::theme::{palette, with_alpha};
 
 /// Shared geometric proportions for rendering full canvas blocks and mini palette blocks.
 #[derive(Debug, Clone, Copy)]
@@ -687,7 +687,7 @@ pub(crate) fn paint_duplicate_icon(painter: &Painter, center: Pos2, color: Color
         pos2(center.x + 4.5, center.y + 5.0),
     );
     painter.rect_stroke(back_rect, 1.0, stroke, StrokeKind::Inside);
-    painter.rect_filled(front_rect, 1.0, BG_CANVAS);
+    painter.rect_filled(front_rect, 1.0, palette().bg_canvas);
     painter.rect_stroke(front_rect, 1.0, stroke, StrokeKind::Inside);
 }
 
@@ -709,9 +709,4 @@ pub(crate) fn paint_close_icon(painter: &Painter, center: Pos2, color: Color32) 
         ],
         stroke,
     );
-}
-
-/// Returns `color` with an explicit unmultiplied alpha byte.
-pub(crate) fn with_alpha(color: Color32, alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }

@@ -10,9 +10,8 @@ use crate::ui::block_node_renderer::{
 };
 use crate::ui::block_palette::BlockDragState;
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BlockVisualColors, CORNER_RADIUS_PILL_PX, FONT_SIZE_BODY_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER, STATUS_DANGER_INK, STATUS_DANGER_TINT, block_visual_colors,
-    rich_mono_bold, rich_semibold,
+    BlockVisualColors, CORNER_RADIUS_PILL_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX,
+    block_visual_colors, palette, rich_mono_bold, rich_semibold,
 };
 
 const HAT_MIN_WIDTH_PX: f32 = 320.0;
@@ -90,11 +89,11 @@ pub(super) fn render_trigger_hat_block(
 
     let has_duplicate_inputs = has_duplicate_trigger_input(trigger);
     let (fill_color, border_color, stroke_width_px) = if is_hovering_replacement {
-        (visual_colors.fill_hover, ACCENT_PRIMARY, 2.25)
+        (visual_colors.fill_hover, palette().accent_primary, 2.25)
     } else if drag_state.is_dragging_trigger() {
-        (visual_colors.fill, ACCENT_PRIMARY, 1.75)
+        (visual_colors.fill, palette().accent_primary, 1.75)
     } else if has_duplicate_inputs {
-        (visual_colors.fill, STATUS_DANGER, 1.75)
+        (visual_colors.fill, palette().status_danger_border, 1.75)
     } else {
         (
             visual_colors.fill,
@@ -178,8 +177,8 @@ fn render_additional_chord_inputs(
             is_duplicate_chord_input(primary_trigger_input, &chord_snapshot, chord_index);
         let chord_frame = if is_duplicate {
             Frame::NONE
-                .fill(STATUS_DANGER_TINT)
-                .stroke(Stroke::new(1.0, STATUS_DANGER))
+                .fill(palette().status_danger_tint)
+                .stroke(Stroke::new(1.0, palette().status_danger_border))
                 .corner_radius(CornerRadius::same(CORNER_RADIUS_PILL_PX))
                 .inner_margin(Margin::symmetric(5, 1))
         } else {
@@ -189,7 +188,11 @@ fn render_additional_chord_inputs(
         let chord_response = chord_frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (badge_fill, badge_border, badge_ink) = if is_duplicate {
-                    (STATUS_DANGER_TINT, STATUS_DANGER, STATUS_DANGER_INK)
+                    (
+                        palette().status_danger_tint,
+                        palette().status_danger_border,
+                        palette().status_danger_ink,
+                    )
                 } else {
                     (
                         visual_colors.badge_bg,
@@ -223,7 +226,7 @@ fn render_additional_chord_inputs(
                     "×",
                     FONT_SIZE_SMALL_PX,
                     if is_duplicate {
-                        STATUS_DANGER_INK
+                        palette().status_danger_ink
                     } else {
                         visual_colors.text_muted
                     },
@@ -232,7 +235,7 @@ fn render_additional_chord_inputs(
                 .stroke(Stroke::new(
                     1.0,
                     if is_duplicate {
-                        STATUS_DANGER
+                        palette().status_danger_border
                     } else {
                         visual_colors.pill_well_border
                     },

@@ -6,22 +6,26 @@ use egui::{
 use crate::models::{
     ScriptDocument, ScriptExecutionPhase, TargetScope, inspect_script_validation_with_custom_blocks,
 };
+use crate::ui::active_dashboard::recipe_builder::build_script_recipe;
 use crate::ui::active_dashboard::resolve_effective_live_script;
 use crate::ui::sidebar::{
-    BADGE_ACCENT, BADGE_DANGER, BADGE_HOVER_ACTION, BADGE_INFO, BADGE_OFF, BADGE_RUNNING,
-    BadgeColors, SidebarAction, SidebarViewModel, render_mono_badge,
+    BadgeColors, SidebarAction, SidebarViewModel, badge_accent_colors, badge_danger_colors,
+    badge_hover_action_colors, badge_info_colors, badge_off_colors, badge_running_colors,
+    render_mono_badge,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX,
-    FONT_SIZE_SMALL_PX, SURFACE_ELEVATED, SURFACE_HOVER, TEXT_MUTED, TEXT_PRIMARY,
-    paint_status_dot, phase_status_color, rich_semibold, truncate_display_text,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, current_breathing_pulse_factor,
+    palette, phase_status_color, rich_mono, rich_semibold, truncate_display_text, with_alpha,
 };
 
 const STATUS_DOT_RADIUS_PX: f32 = 4.0;
+const STATUS_DOT_HALO_BASE_EXPAND_PX: f32 = 1.6;
+const STATUS_DOT_HALO_PULSE_EXPAND_PX: f32 = 1.8;
+const STATUS_DOT_HALO_BASE_ALPHA: f32 = 46.0;
+const STATUS_DOT_HALO_PULSE_ALPHA: f32 = 76.0;
 const SELECTED_BAR_WIDTH_PX: f32 = 3.0;
 const SELECTED_BAR_INSET_Y_PX: f32 = 5.0;
 const ROW_ICON_SIZE_PX: f32 = 20.0;
-const ROW_HOVER_FILL: Color32 = Color32::from_rgb(0x26, 0x2C, 0x39);
 const ESTIMATED_SCRIPT_ROW_HEIGHT_PX: f32 = 50.0;
 const TITLE_OVERHEAD_WIDTH_PX: f32 = 54.0;
 const TITLE_CHAR_WIDTH_ESTIMATE_PX: f32 = 7.4;
@@ -95,9 +99,9 @@ pub(super) fn render_script_row(
         visible_predicted_rect.is_positive() && ui.rect_contains_pointer(visible_predicted_rect);
 
     let (fill_color, border_color) = match (is_selected, is_row_hovered) {
-        (true, _) => (SURFACE_HOVER, BORDER_STRONG),
-        (false, true) => (ROW_HOVER_FILL, BORDER_STRONG),
-        (false, false) => (SURFACE_ELEVATED, BORDER_SUBTLE),
+        (true, _) => (palette().surface_hover, palette().border_strong),
+        (false, true) => (palette().row_hover_fill, palette().border_strong),
+        (false, false) => (palette().surface_elevated, palette().border_subtle),
     };
     let first_issue = validation_report
         .issues
@@ -140,6 +144,25 @@ pub(super) fn render_script_row(
         paint_selected_accent_bar(ui, row_rect);
     }
 
+    frame_response.response.on_hover_ui(|tooltip_ui| {
+        let recipe_summary = build_script_recipe(effective_live_script, view_model.custom_blocks);
+        tooltip_ui.label(rich_semibold(
+            &script.name,
+            FONT_SIZE_SMALL_PX,
+            palette().text_primary,
+        ));
+        tooltip_ui.label(rich_mono(
+            &recipe_summary.plain_text_flow,
+            FONT_SIZE_SMALL_PX,
+            palette().accent_primary,
+        ));
+        tooltip_ui.label(
+            RichText::new(recipe_summary.loop_behavior.display_label())
+                .size(FONT_SIZE_SMALL_PX)
+                .color(palette().text_muted),
+        );
+    });
+
     let visible_row_rect = row_rect.intersect(ui.clip_rect());
     if visible_row_rect.is_positive()
         && ui.rect_contains_pointer(visible_row_rect)
@@ -170,22 +193,26 @@ fn render_script_row_top_line(
     let script = context.script;
 
     ui.horizontal(|ui| {
-        paint_status_dot(
+        paint_sidebar_status_dot(
             ui,
             phase_status_color(context.runtime_phase),
-            STATUS_DOT_RADIUS_PX,
+            context.runtime_phase == ScriptExecutionPhase::Running,
         )
         .on_hover_text(context.runtime_phase.display_label());
         let short_name = truncate_display_text(&script.name, max_title_chars);
-        let title_response = ui.label(rich_semibold(short_name, FONT_SIZE_BODY_PX, TEXT_PRIMARY));
+        let title_response = ui.label(rich_semibold(
+            short_name,
+            FONT_SIZE_BODY_PX,
+            palette().text_primary,
+        ));
         if script.name.chars().count() > max_title_chars {
             title_response.on_hover_text(&script.name);
         }
         if context.is_dirty {
             let dirty_color = if script.is_enabled {
-                ACCENT_PRIMARY
+                palette().accent_primary
             } else {
-                TEXT_MUTED
+                palette().text_muted
             };
             let dirty_tooltip = if script.is_enabled {
                 "Unsaved draft: live engine is running the last saved version."
@@ -281,7 +308,7 @@ fn render_script_row_bottom_line(
             let subtitle_response = ui.label(
                 RichText::new(truncate_display_text(&raw_subtitle, max_subtitle_chars))
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
             );
             if raw_subtitle.chars().count() > max_subtitle_chars {
                 subtitle_response.on_hover_text(&raw_subtitle);
@@ -296,6 +323,30 @@ fn render_script_row_bottom_line(
     did_click_inner
 }
 
+fn paint_sidebar_status_dot(ui: &mut Ui, dot_color: Color32, is_running: bool) -> egui::Response {
+    let diameter_px = STATUS_DOT_RADIUS_PX * 2.0;
+    let (dot_rect, response) =
+        ui.allocate_exact_size(vec2(diameter_px, diameter_px), Sense::hover());
+    let dot_center = dot_rect.center();
+    let painter = ui.painter();
+    if is_running {
+        let pulse_factor = current_breathing_pulse_factor(ui.ctx());
+        let halo_radius_px = STATUS_DOT_RADIUS_PX
+            + STATUS_DOT_HALO_BASE_EXPAND_PX
+            + STATUS_DOT_HALO_PULSE_EXPAND_PX * pulse_factor;
+        let halo_alpha = (STATUS_DOT_HALO_BASE_ALPHA + STATUS_DOT_HALO_PULSE_ALPHA * pulse_factor)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        painter.circle_filled(
+            dot_center,
+            halo_radius_px,
+            with_alpha(dot_color, halo_alpha),
+        );
+    }
+    painter.circle_filled(dot_center, STATUS_DOT_RADIUS_PX, dot_color);
+    response
+}
+
 fn paint_selected_accent_bar(ui: &mut Ui, row_rect: Rect) {
     let bar_min = pos2(
         row_rect.left() + 1.0,
@@ -308,7 +359,7 @@ fn paint_selected_accent_bar(ui: &mut Ui, row_rect: Rect) {
     ui.painter().rect_filled(
         Rect::from_min_max(bar_min, bar_max),
         CornerRadius::same(2),
-        ACCENT_PRIMARY,
+        palette().accent_primary,
     );
 }
 
@@ -320,11 +371,11 @@ fn render_row_hover_actions(
     let mut did_click = false;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if render_row_icon_button(ui, true, BADGE_DANGER, "Delete script (5 s Undo)") {
+        if render_row_icon_button(ui, true, badge_danger_colors(), "Delete script (5 s Undo)") {
             did_click = true;
             emitted_actions.push(SidebarAction::DeleteScript(script_id.to_string()));
         }
-        if render_row_icon_button(ui, false, BADGE_HOVER_ACTION, "Duplicate script") {
+        if render_row_icon_button(ui, false, badge_hover_action_colors(), "Duplicate script") {
             did_click = true;
             emitted_actions.push(SidebarAction::DuplicateScript(script_id.to_string()));
         }
@@ -368,30 +419,30 @@ pub(super) fn phase_badge_spec(
     is_paused_global_for_self_window: bool,
 ) -> (&'static str, BadgeColors) {
     if is_emergency_stopped || phase == ScriptExecutionPhase::StoppedByKillSwitch {
-        return ("STOP", BADGE_DANGER);
+        return ("STOP", badge_danger_colors());
     }
     match phase {
-        ScriptExecutionPhase::Running => return ("RUN", BADGE_RUNNING),
-        ScriptExecutionPhase::Armed => return ("ARMED", BADGE_RUNNING),
-        ScriptExecutionPhase::Compiling => return ("BUILD", BADGE_INFO),
-        ScriptExecutionPhase::Error => return ("ERR", BADGE_DANGER),
+        ScriptExecutionPhase::Running => return ("RUN", badge_running_colors()),
+        ScriptExecutionPhase::Armed => return ("ARMED", badge_running_colors()),
+        ScriptExecutionPhase::Compiling => return ("BUILD", badge_info_colors()),
+        ScriptExecutionPhase::Error => return ("ERR", badge_danger_colors()),
         ScriptExecutionPhase::WaitingForFocus if is_script_enabled => {
             let label = if is_paused_global_for_self_window {
                 "PAUSE"
             } else {
                 "WAIT"
             };
-            return (label, BADGE_ACCENT);
+            return (label, badge_accent_colors());
         }
         _ => {}
     }
     if is_arm_toggle_off {
-        return ("ARM OFF", BADGE_ACCENT);
+        return ("ARM OFF", badge_accent_colors());
     }
     if !is_valid {
-        return ("SETUP", BADGE_ACCENT);
+        return ("SETUP", badge_accent_colors());
     }
-    ("OFF", BADGE_OFF)
+    ("OFF", badge_off_colors())
 }
 
 fn render_row_icon_button(
@@ -405,7 +456,11 @@ fn render_row_icon_button(
     let (bg_fill, border, icon_color) = if response.hovered() {
         (hover_fill, hover_border, hover_ink)
     } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT, TEXT_MUTED)
+        (
+            Color32::TRANSPARENT,
+            Color32::TRANSPARENT,
+            palette().text_muted,
+        )
     };
     let painter = ui.painter();
     painter.rect(

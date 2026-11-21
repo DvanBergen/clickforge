@@ -1,24 +1,28 @@
+pub mod recipe_builder;
+#[cfg(test)]
+mod recipe_builder_tests;
+mod recipe_formatters;
 mod script_cards;
+mod script_recipe;
 mod status_classifier;
 
 use std::collections::{HashMap, HashSet};
 
 use egui::{
     Align, Button, Color32, CornerRadius, Frame, Label, Layout, Margin, Rect, RichText, ScrollArea,
-    Stroke, Ui, pos2, vec2,
+    Sense, Stroke, Ui, pos2, vec2,
 };
 
 use crate::models::{
     ActiveWindowSnapshot, CoordinatorSnapshot, CustomBlockDefinition, InputSubsystemStatus,
     ScriptDocument,
 };
+use crate::ui::glyphs::{GlyphKind, allocate_and_paint_glyph};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, INK_ON_ACCENT, STATUS_DANGER, STATUS_DANGER_INK,
-    STATUS_DANGER_SOLID, STATUS_DANGER_TINT, STATUS_RUNNING, STATUS_RUNNING_INK,
-    STATUS_RUNNING_TINT, SURFACE_ELEVATED, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY,
-    build_styled_button, paint_status_dot, render_badge_pill, rich_bold, rich_mono, rich_semibold,
-    truncate_display_text,
+    CORNER_RADIUS_SM_PX, CardTone, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, add_primary_button,
+    build_card_frame, build_styled_button, current_breathing_pulse_factor,
+    paint_card_top_highlight, palette, render_badge_pill, rich_bold, rich_mono, rich_semibold,
+    truncate_display_text, with_alpha,
 };
 
 use script_cards::render_grouped_script_sections;
@@ -31,8 +35,17 @@ pub(crate) use status_classifier::{classify_script_live_status, resolve_effectiv
 pub(crate) const HERO_BUTTON_HEIGHT_PX: f32 = 34.0;
 const STATE_BAR_WIDTH_PX: f32 = 4.0;
 const STATE_BAR_INSET_Y_PX: f32 = 5.0;
+const STATE_BAR_HALO_BASE_EXPAND_X_PX: f32 = 2.0;
+const STATE_BAR_HALO_PULSE_EXPAND_PX: f32 = 1.6;
+const STATE_BAR_HALO_BASE_ALPHA: f32 = 44.0;
+const STATE_BAR_HALO_PULSE_ALPHA: f32 = 76.0;
 const HERO_HEADLINE_FONT_SIZE_PX: f32 = 19.0;
 const HERO_DOT_RADIUS_PX: f32 = 5.0;
+const HERO_DOT_HALO_BASE_EXPAND_PX: f32 = 2.0;
+const HERO_DOT_HALO_PULSE_EXPAND_PX: f32 = 2.4;
+const BANNER_GLYPH_SIZE_PX: f32 = 14.0;
+const STRIP_GLYPH_SIZE_PX: f32 = 13.0;
+const HERO_CLICKING_LIVE_HEADLINE: &str = "CLICKING LIVE";
 const STRIP_CONTROL_HEIGHT_PX: f32 = 24.0;
 const HERO_WIDE_LAYOUT_THRESHOLD_PX: f32 = 980.0;
 const STRIP_WIDE_LAYOUT_THRESHOLD_PX: f32 = 940.0;
@@ -81,8 +94,8 @@ pub fn render_uinput_offline_banner(ui: &mut Ui, input_status: &InputSubsystemSt
         .unwrap_or(DEFAULT_UINPUT_OFFLINE_HINT);
 
     let frame_response = Frame::NONE
-        .fill(STATUS_DANGER_TINT)
-        .stroke(Stroke::new(1.0, STATUS_DANGER))
+        .fill(palette().status_danger_tint)
+        .stroke(Stroke::new(1.0, palette().status_danger_border))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin {
             left: 14,
@@ -94,17 +107,23 @@ pub fn render_uinput_offline_banner(ui: &mut Ui, input_status: &InputSubsystemSt
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                allocate_and_paint_glyph(
+                    ui,
+                    BANNER_GLYPH_SIZE_PX,
+                    GlyphKind::WarningTriangle,
+                    palette().status_danger_ink,
+                );
                 render_badge_pill(
                     ui,
                     "UINPUT OFFLINE",
-                    STATUS_DANGER_SOLID,
-                    Color32::WHITE,
-                    STATUS_DANGER_SOLID,
+                    palette().status_danger_solid,
+                    palette().status_danger_ink_on_solid,
+                    palette().status_danger_solid,
                 );
                 ui.label(rich_bold(
                     "Virtual Input (/dev/uinput) Offline: Scripts Cannot Inject Clicks Yet",
                     FONT_SIZE_BODY_PX,
-                    STATUS_DANGER_INK,
+                    palette().status_danger_ink,
                 ));
             });
             ui.add_space(4.0);
@@ -112,13 +131,19 @@ pub fn render_uinput_offline_banner(ui: &mut Ui, input_status: &InputSubsystemSt
                 Label::new(
                     RichText::new(diagnostic_detail)
                         .size(FONT_SIZE_SMALL_PX)
-                        .color(TEXT_PRIMARY),
+                        .color(palette().text_primary),
                 )
                 .wrap(),
             );
         });
 
-    paint_left_state_bar(ui, frame_response.response.rect, STATUS_DANGER_SOLID);
+    paint_card_top_highlight(ui.painter(), frame_response.response.rect);
+    paint_left_state_bar(
+        ui,
+        frame_response.response.rect,
+        palette().status_danger_solid,
+        false,
+    );
 }
 
 /// Renders the top-level Active Live Control Center dashboard inside the central workspace.
@@ -156,12 +181,16 @@ fn render_global_status_hero_card(
         view_model.snapshot,
     );
     let is_stopped = view_model.snapshot.is_emergency_stopped;
+    let is_clicking_live = summary.headline == HERO_CLICKING_LIVE_HEADLINE;
     let is_wide_layout = ui.available_width() >= HERO_WIDE_LAYOUT_THRESHOLD_PX;
+    let hero_tone = if is_clicking_live || is_stopped {
+        CardTone::Prominent
+    } else {
+        CardTone::Resting
+    };
 
-    let frame_response = Frame::NONE
-        .fill(SURFACE_PANEL)
+    let frame_response = build_card_frame(hero_tone)
         .stroke(Stroke::new(1.0, summary.border_color))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
         .inner_margin(Margin {
             left: 18,
             right: 16,
@@ -172,7 +201,7 @@ fn render_global_status_hero_card(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                paint_status_dot(ui, summary.bar_color, HERO_DOT_RADIUS_PX);
+                paint_hero_status_dot(ui, summary.bar_color, is_clicking_live);
                 ui.label(rich_bold(
                     summary.headline,
                     HERO_HEADLINE_FONT_SIZE_PX,
@@ -186,9 +215,9 @@ fn render_global_status_hero_card(
                 render_badge_pill(
                     ui,
                     &enabled_pill,
-                    SURFACE_ELEVATED,
-                    TEXT_MUTED,
-                    BORDER_SUBTLE,
+                    palette().surface_elevated,
+                    palette().text_muted,
+                    palette().border_subtle,
                 );
                 if is_wide_layout {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -207,7 +236,7 @@ fn render_global_status_hero_card(
                 Label::new(
                     RichText::new(&summary.subline)
                         .size(FONT_SIZE_BODY_PX)
-                        .color(TEXT_PRIMARY),
+                        .color(palette().text_primary),
                 )
                 .wrap(),
             );
@@ -225,7 +254,13 @@ fn render_global_status_hero_card(
             }
         });
 
-    paint_left_state_bar(ui, frame_response.response.rect, summary.bar_color);
+    paint_card_top_highlight(ui.painter(), frame_response.response.rect);
+    paint_left_state_bar(
+        ui,
+        frame_response.response.rect,
+        summary.bar_color,
+        is_clicking_live,
+    );
 }
 
 fn render_hero_action_buttons(
@@ -237,26 +272,30 @@ fn render_hero_action_buttons(
     ui.spacing_mut().item_spacing.x = 8.0;
 
     if is_emergency_stopped {
-        let resume_button = build_styled_button(
-            rich_bold("Resume Armed Scripts", FONT_SIZE_BODY_PX, INK_ON_ACCENT),
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
-            CORNER_RADIUS_SM_PX,
+        if add_primary_button(
+            ui,
+            rich_bold(
+                "Resume Armed Scripts",
+                FONT_SIZE_BODY_PX,
+                palette().accent_ink_on_solid,
+            ),
             vec2(168.0, HERO_BUTTON_HEIGHT_PX),
-        );
-        if ui
-            .add(resume_button)
-            .on_hover_text("Clear emergency stop latch so enabled scripts can arm again")
-            .clicked()
+        )
+        .on_hover_text("Clear emergency stop latch so enabled scripts can arm again")
+        .clicked()
         {
             emitted_actions.push(ActiveDashboardAction::ClearEmergencyStop);
         }
     } else {
-        let stop_button = Button::new(rich_bold("STOP ALL", FONT_SIZE_BODY_PX, Color32::WHITE))
-            .fill(STATUS_DANGER_SOLID)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
-            .min_size(vec2(102.0, HERO_BUTTON_HEIGHT_PX));
+        let stop_button = Button::new(rich_bold(
+            "STOP ALL",
+            FONT_SIZE_BODY_PX,
+            palette().status_danger_ink_on_solid,
+        ))
+        .fill(palette().status_danger_solid)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
+        .min_size(vec2(102.0, HERO_BUTTON_HEIGHT_PX));
         if ui
             .add(stop_button)
             .on_hover_text("Halt every running script and release all virtual inputs immediately")
@@ -271,13 +310,13 @@ fn render_hero_action_buttons(
             "Disable All",
             FONT_SIZE_SMALL_PX,
             if enabled_count > 0 {
-                TEXT_PRIMARY
+                palette().text_primary
             } else {
-                TEXT_MUTED
+                palette().text_muted
             },
         ),
-        SURFACE_ELEVATED,
-        BORDER_STRONG,
+        palette().surface_elevated,
+        palette().border_strong,
         CORNER_RADIUS_SM_PX,
         vec2(0.0, HERO_BUTTON_HEIGHT_PX),
     );
@@ -290,9 +329,9 @@ fn render_hero_action_buttons(
     }
 
     let editor_button = build_styled_button(
-        rich_semibold("Open Editor", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-        SURFACE_ELEVATED,
-        BORDER_SUBTLE,
+        rich_semibold("Open Editor", FONT_SIZE_SMALL_PX, palette().text_primary),
+        palette().surface_elevated,
+        palette().border_subtle,
         CORNER_RADIUS_SM_PX,
         vec2(0.0, HERO_BUTTON_HEIGHT_PX),
     );
@@ -301,9 +340,9 @@ fn render_hero_action_buttons(
     }
 
     let new_script_button = build_styled_button(
-        rich_semibold("+ New Script", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-        SURFACE_ELEVATED,
-        BORDER_SUBTLE,
+        rich_semibold("+ New Script", FONT_SIZE_SMALL_PX, palette().text_primary),
+        palette().surface_elevated,
+        palette().border_subtle,
         CORNER_RADIUS_SM_PX,
         vec2(0.0, HERO_BUTTON_HEIGHT_PX),
     );
@@ -328,10 +367,7 @@ fn render_target_and_hardware_strip(
         MAX_STRIP_TITLE_CHARS_NARROW
     };
 
-    Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
+    let strip_response = build_card_frame(CardTone::Resting)
         .inner_margin(Margin::symmetric(14, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -364,6 +400,7 @@ fn render_target_and_hardware_strip(
                 });
             }
         });
+    paint_card_top_highlight(ui.painter(), strip_response.response.rect);
 }
 
 fn render_focused_window_row_contents(
@@ -374,16 +411,22 @@ fn render_focused_window_row_contents(
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
     ui.spacing_mut().item_spacing.x = 8.0;
+    allocate_and_paint_glyph(
+        ui,
+        STRIP_GLYPH_SIZE_PX,
+        GlyphKind::TargetCrosshair,
+        palette().text_muted,
+    );
     ui.label(rich_semibold(
         "Focused Window",
         FONT_SIZE_SMALL_PX,
-        TEXT_MUTED,
+        palette().text_muted,
     ));
     render_focused_window_summary(ui, focused_window, max_title_chars);
     let refresh_button = build_styled_button(
-        rich_semibold("Refresh", FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-        SURFACE_ELEVATED,
-        BORDER_SUBTLE,
+        rich_semibold("Refresh", FONT_SIZE_SMALL_PX, palette().text_primary),
+        palette().surface_elevated,
+        palette().border_subtle,
         CORNER_RADIUS_SM_PX,
         vec2(0.0, STRIP_CONTROL_HEIGHT_PX),
     );
@@ -396,15 +439,15 @@ fn render_focused_window_row_contents(
     }
     if should_show_self_window_guard {
         Frame::NONE
-            .fill(SURFACE_ELEVATED)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .fill(palette().surface_elevated)
+            .stroke(Stroke::new(1.0, palette().border_subtle))
             .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
             .inner_margin(Margin::symmetric(6, 2))
             .show(ui, |ui| {
                 ui.label(rich_semibold(
                     "Self-Window Guard",
                     FONT_SIZE_SMALL_PX,
-                    TEXT_MUTED,
+                    palette().text_muted,
                 ));
             })
             .response
@@ -421,7 +464,7 @@ fn render_focused_window_summary(
         ui.label(
             RichText::new("None detected")
                 .size(FONT_SIZE_SMALL_PX)
-                .color(TEXT_MUTED),
+                .color(palette().text_muted),
         );
         return;
     };
@@ -432,7 +475,11 @@ fn render_focused_window_summary(
         window.title.trim()
     };
     let short_title = truncate_display_text(display_title, max_title_chars);
-    let title_response = ui.label(rich_semibold(short_title, FONT_SIZE_BODY_PX, TEXT_PRIMARY));
+    let title_response = ui.label(rich_semibold(
+        short_title,
+        FONT_SIZE_BODY_PX,
+        palette().text_primary,
+    ));
     if display_title.chars().count() > max_title_chars {
         title_response.on_hover_text(display_title);
     }
@@ -440,7 +487,11 @@ fn render_focused_window_summary(
     let trimmed_app_id = window.app_id.trim();
     if !trimmed_app_id.is_empty() {
         let short_app_id = truncate_display_text(trimmed_app_id, MAX_FOCUSED_APP_ID_CHARS);
-        let app_id_response = ui.label(rich_mono(short_app_id, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+        let app_id_response = ui.label(rich_mono(
+            short_app_id,
+            FONT_SIZE_SMALL_PX,
+            palette().text_muted,
+        ));
         if trimmed_app_id.chars().count() > MAX_FOCUSED_APP_ID_CHARS {
             app_id_response.on_hover_text(trimmed_app_id);
         }
@@ -449,7 +500,7 @@ fn render_focused_window_summary(
         ui.label(rich_mono(
             format!("PID {pid}"),
             FONT_SIZE_SMALL_PX,
-            TEXT_MUTED,
+            palette().text_muted,
         ));
     }
 }
@@ -465,18 +516,18 @@ fn render_hardware_status_badges(ui: &mut Ui, input_status: &InputSubsystemStatu
     render_badge_pill(
         ui,
         &format!("Compositor: {compositor_name}"),
-        SURFACE_ELEVATED,
-        TEXT_MUTED,
-        BORDER_SUBTLE,
+        palette().surface_elevated,
+        palette().text_muted,
+        palette().border_subtle,
     );
 
     if input_status.is_uinput_ready {
         render_badge_pill(
             ui,
             "uinput: Ready",
-            STATUS_RUNNING_TINT,
-            STATUS_RUNNING_INK,
-            STATUS_RUNNING,
+            palette().status_running_tint,
+            palette().status_running_ink,
+            palette().status_running,
         );
     } else {
         let detail = input_status
@@ -484,15 +535,15 @@ fn render_hardware_status_badges(ui: &mut Ui, input_status: &InputSubsystemStatu
             .as_deref()
             .unwrap_or(DEFAULT_UINPUT_OFFLINE_HINT);
         Frame::NONE
-            .fill(STATUS_DANGER_TINT)
-            .stroke(Stroke::new(1.0, STATUS_DANGER))
+            .fill(palette().status_danger_tint)
+            .stroke(Stroke::new(1.0, palette().status_danger_border))
             .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
             .inner_margin(Margin::symmetric(6, 2))
             .show(ui, |ui| {
                 ui.label(rich_semibold(
                     "uinput: Offline",
                     FONT_SIZE_SMALL_PX,
-                    STATUS_DANGER_INK,
+                    palette().status_danger_ink,
                 ));
             })
             .response
@@ -509,9 +560,9 @@ fn render_hardware_status_badges(ui: &mut Ui, input_status: &InputSubsystemStatu
         render_badge_pill(
             ui,
             &format!("evdev: {device_count} {device_word}"),
-            SURFACE_ELEVATED,
-            TEXT_PRIMARY,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().text_primary,
+            palette().border_subtle,
         );
     } else {
         let detail = input_status
@@ -519,15 +570,15 @@ fn render_hardware_status_badges(ui: &mut Ui, input_status: &InputSubsystemStatu
             .as_deref()
             .unwrap_or("Physical input devices (/dev/input/event*) are unavailable.");
         Frame::NONE
-            .fill(STATUS_DANGER_TINT)
-            .stroke(Stroke::new(1.0, STATUS_DANGER))
+            .fill(palette().status_danger_tint)
+            .stroke(Stroke::new(1.0, palette().status_danger_border))
             .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
             .inner_margin(Margin::symmetric(6, 2))
             .show(ui, |ui| {
                 ui.label(rich_semibold(
                     "evdev: Offline",
                     FONT_SIZE_SMALL_PX,
-                    STATUS_DANGER_INK,
+                    palette().status_danger_ink,
                 ));
             })
             .response
@@ -535,7 +586,34 @@ fn render_hardware_status_badges(ui: &mut Ui, input_status: &InputSubsystemStatu
     }
 }
 
-pub(crate) fn paint_left_state_bar(ui: &mut Ui, card_rect: Rect, bar_color: Color32) {
+fn paint_hero_status_dot(ui: &mut Ui, dot_color: Color32, is_pulsing: bool) {
+    let diameter_px = HERO_DOT_RADIUS_PX * 2.0;
+    let (dot_rect, _) = ui.allocate_exact_size(vec2(diameter_px, diameter_px), Sense::hover());
+    let dot_center = dot_rect.center();
+    let painter = ui.painter();
+    if is_pulsing {
+        let pulse_factor = current_breathing_pulse_factor(ui.ctx());
+        let halo_radius_px = HERO_DOT_RADIUS_PX
+            + HERO_DOT_HALO_BASE_EXPAND_PX
+            + HERO_DOT_HALO_PULSE_EXPAND_PX * pulse_factor;
+        let halo_alpha = (STATE_BAR_HALO_BASE_ALPHA + STATE_BAR_HALO_PULSE_ALPHA * pulse_factor)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        painter.circle_filled(
+            dot_center,
+            halo_radius_px,
+            with_alpha(dot_color, halo_alpha),
+        );
+    }
+    painter.circle_filled(dot_center, HERO_DOT_RADIUS_PX, dot_color);
+}
+
+pub(crate) fn paint_left_state_bar(
+    ui: &mut Ui,
+    card_rect: Rect,
+    bar_color: Color32,
+    is_pulsing: bool,
+) {
     let bar_min = pos2(
         card_rect.left() + 1.0,
         card_rect.top() + STATE_BAR_INSET_Y_PX,
@@ -544,9 +622,21 @@ pub(crate) fn paint_left_state_bar(ui: &mut Ui, card_rect: Rect, bar_color: Colo
         bar_min.x + STATE_BAR_WIDTH_PX,
         (card_rect.bottom() - STATE_BAR_INSET_Y_PX).max(bar_min.y + 4.0),
     );
-    ui.painter().rect_filled(
-        Rect::from_min_max(bar_min, bar_max),
-        CornerRadius::same(2),
-        bar_color,
-    );
+    let bar_rect = Rect::from_min_max(bar_min, bar_max);
+    let painter = ui.painter();
+    if is_pulsing {
+        let pulse_factor = current_breathing_pulse_factor(ui.ctx());
+        let expand_x_px =
+            STATE_BAR_HALO_BASE_EXPAND_X_PX + STATE_BAR_HALO_PULSE_EXPAND_PX * pulse_factor;
+        let expand_y_px = STATE_BAR_HALO_PULSE_EXPAND_PX * (0.5 + pulse_factor);
+        let halo_alpha = (STATE_BAR_HALO_BASE_ALPHA + STATE_BAR_HALO_PULSE_ALPHA * pulse_factor)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        painter.rect_filled(
+            bar_rect.expand2(vec2(expand_x_px, expand_y_px)),
+            CornerRadius::same(4),
+            with_alpha(bar_color, halo_alpha),
+        );
+    }
+    painter.rect_filled(bar_rect, CornerRadius::same(2), bar_color);
 }

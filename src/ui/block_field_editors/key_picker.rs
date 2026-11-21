@@ -8,9 +8,8 @@ use egui::{
 };
 
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, BlockVisualColors,
-    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, SURFACE_ELEVATED, TEXT_MUTED,
-    TEXT_PRIMARY, map_egui_key_to_sdk_key, rich_mono_bold, rich_semibold,
+    BlockVisualColors, CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX,
+    map_egui_key_to_sdk_key, palette, rich_mono_bold, rich_semibold,
 };
 
 const PILL_TEXT_SIZE_PX: f32 = 12.5;
@@ -189,12 +188,17 @@ fn render_key_picker_popup_contents(
         let (label, fill, border, ink) = if popup_state.is_capturing_key {
             (
                 "Listening...",
-                ACCENT_PRIMARY_TINT,
-                ACCENT_PRIMARY,
-                ACCENT_PRIMARY,
+                palette().accent_tint,
+                palette().accent_primary,
+                palette().accent_primary,
             )
         } else {
-            ("Press Key", SURFACE_ELEVATED, BORDER_STRONG, TEXT_PRIMARY)
+            (
+                "Press Key",
+                palette().surface_elevated,
+                palette().border_strong,
+                palette().text_primary,
+            )
         };
         let capture_button = Button::new(rich_semibold(label, FONT_SIZE_SMALL_PX, ink))
             .fill(fill)
@@ -273,7 +277,7 @@ fn render_filtered_key_grid(
         ui.label(rich_semibold(
             "No keys match your search",
             FONT_SIZE_SMALL_PX,
-            TEXT_MUTED,
+            palette().text_muted,
         ));
         return None;
     }
@@ -341,7 +345,7 @@ fn render_categorized_key_grids(ui: &mut Ui, current_key: KeyCode) -> Option<Key
         ("Numpad", all_keys.get(86..).unwrap_or(&[]), 4),
     ];
     for (section_label, section_keys, columns_per_row) in sections {
-        ui.label(rich_semibold(section_label, 11.0, TEXT_MUTED));
+        ui.label(rich_semibold(section_label, 11.0, palette().text_muted));
         ui.add_space(2.0);
         if let Some(selected_key) =
             render_fixed_column_key_rows(ui, current_key, section_keys, columns_per_row)
@@ -416,11 +420,26 @@ fn render_single_keycap_button(
     let is_current = candidate_key == current_key;
     let is_enter_target = enter_target_key == Some(candidate_key);
     let (fill, border, stroke_width_px, ink) = if is_current {
-        (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, 1.5, ACCENT_PRIMARY)
+        (
+            palette().accent_tint,
+            palette().accent_primary,
+            1.5,
+            palette().accent_primary,
+        )
     } else if is_enter_target {
-        (SURFACE_ELEVATED, ACCENT_PRIMARY, 1.75, TEXT_PRIMARY)
+        (
+            palette().surface_elevated,
+            palette().accent_primary,
+            1.75,
+            palette().text_primary,
+        )
     } else {
-        (SURFACE_ELEVATED, BORDER_SUBTLE, 1.0, TEXT_PRIMARY)
+        (
+            palette().surface_elevated,
+            palette().border_subtle,
+            1.0,
+            palette().text_primary,
+        )
     };
     let button = Button::new(rich_mono_bold(
         candidate_key.display_label(),

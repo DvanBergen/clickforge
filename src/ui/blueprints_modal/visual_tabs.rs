@@ -1,14 +1,13 @@
-use egui::{Align, Color32, Layout, RichText, ScrollArea, Ui, vec2};
+use egui::{Align, Layout, RichText, ScrollArea, Ui, vec2};
 
 use crate::models::{
     BlueprintCategory, MAX_CUSTOM_BLOCKS, ScriptMode, StarterCustomTileSpec, VisualScriptBlueprint,
     all_starter_custom_tiles, all_visual_script_blueprints,
 };
 use crate::ui::theme::{
-    BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX,
-    STATUS_DANGER_INK, STATUS_INFO_INK, SURFACE_ELEVATED, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY,
-    build_styled_button, custom_block_swatch_color, render_badge_pill, rich_bold, rich_mono,
-    rich_semibold,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, add_primary_cta,
+    build_styled_button, custom_block_swatch_color, palette, render_badge_pill, rich_bold,
+    rich_mono, rich_semibold,
 };
 
 use super::preview::{
@@ -17,8 +16,8 @@ use super::preview::{
 };
 use super::{
     BlueprintsModalAction, BlueprintsModalState, FOOTER_HEIGHT_PX, MODAL_BODY_HEIGHT_PX,
-    primary_cta_colors, render_catalog_list_card, render_empty_filter_box,
-    render_no_selection_placeholder, render_two_column_body,
+    render_catalog_list_card, render_empty_filter_box, render_no_selection_placeholder,
+    render_two_column_body,
 };
 
 const VISUAL_OUTLINE_MAX_HEIGHT_PX: f32 = 122.0;
@@ -134,7 +133,11 @@ pub(super) fn render_starter_tiles_tab(
                             list_ui,
                             tile.name,
                             &step_badge,
-                            (SURFACE_PANEL, TEXT_MUTED, BORDER_SUBTLE),
+                            (
+                                palette().surface_panel,
+                                palette().text_muted,
+                                palette().border_subtle,
+                            ),
                             Some(swatch),
                             is_selected,
                         ) {
@@ -199,7 +202,7 @@ fn render_visual_blueprint_detail(
                 ui.label(rich_bold(
                     blueprint.name,
                     FONT_SIZE_BODY_PX + 1.0,
-                    TEXT_PRIMARY,
+                    palette().text_primary,
                 ));
                 let (fill, ink, border) = blueprint_category_badge_palette(blueprint.category);
                 render_badge_pill(ui, blueprint.category.display_label(), fill, ink, border);
@@ -208,13 +211,13 @@ fn render_visual_blueprint_detail(
             ui.label(
                 RichText::new(blueprint.summary)
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
             );
             ui.add_space(4.0);
             ui.label(
                 RichText::new(format!("Customize: {}", blueprint.customization_hint))
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(STATUS_INFO_INK),
+                    .color(palette().status_info_ink),
             );
             ui.add_space(6.0);
 
@@ -241,15 +244,13 @@ fn render_visual_blueprint_detail(
     let trimmed_name = state.draft_script_name.trim().to_string();
     let can_create = !trimmed_name.is_empty();
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let (fill_color, ink_color) = primary_cta_colors(can_create);
-        let create_button = build_styled_button(
-            rich_semibold("Create & Customize in Editor", FONT_SIZE_BODY_PX, ink_color),
-            fill_color,
-            Color32::TRANSPARENT,
-            CORNER_RADIUS_SM_PX,
+        let create_button = add_primary_cta(
+            ui,
+            "Create & Customize in Editor",
             vec2(210.0, 28.0),
+            can_create,
         );
-        if ui.add_enabled(can_create, create_button).clicked() {
+        if create_button.clicked() {
             actions.push(BlueprintsModalAction::CreateVisualBlueprint {
                 blueprint_id: blueprint.id.to_string(),
                 name: trimmed_name,
@@ -281,27 +282,27 @@ fn render_starter_tile_detail(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(rich_bold(tile.name, FONT_SIZE_BODY_PX + 1.0, TEXT_PRIMARY));
+                ui.label(rich_bold(tile.name, FONT_SIZE_BODY_PX + 1.0, palette().text_primary));
                 render_badge_pill(
                     ui,
                     tile.color.display_label(),
-                    SURFACE_ELEVATED,
+                    palette().surface_elevated,
                     swatch_color,
                     swatch_color,
                 );
                 render_badge_pill(
                     ui,
                     &format_step_count_badge(statements.len()),
-                    SURFACE_ELEVATED,
-                    TEXT_MUTED,
-                    BORDER_SUBTLE,
+                    palette().surface_elevated,
+                    palette().text_muted,
+                    palette().border_subtle,
                 );
             });
             ui.add_space(6.0);
             ui.label(
                 RichText::new(tile.description)
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
             );
             ui.add_space(8.0);
             render_statement_outline_preview(ui, tile.id, &statements, TILE_OUTLINE_MAX_HEIGHT_PX);
@@ -311,9 +312,9 @@ fn render_starter_tile_detail(
                 "My Blocks library: {existing_custom_block_count} / {MAX_CUSTOM_BLOCKS} tiles"
             );
             let capacity_color = if has_capacity {
-                TEXT_MUTED
+                palette().text_muted
             } else {
-                STATUS_DANGER_INK
+                palette().status_danger_ink
             };
             ui.label(rich_mono(capacity_text, FONT_SIZE_SMALL_PX, capacity_color));
             if !has_capacity {
@@ -322,7 +323,7 @@ fn render_starter_tile_detail(
                         "Custom tile limit reached. Delete an existing tile in My Blocks before adding another.",
                     )
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(STATUS_DANGER_INK),
+                    .color(palette().status_danger_ink),
                 );
             }
         });
@@ -332,15 +333,13 @@ fn render_starter_tile_detail(
     ui.add_space(6.0);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let can_add_and_insert = has_capacity && is_visual_mode;
-        let (fill_color, ink_color) = primary_cta_colors(can_add_and_insert);
-        let insert_button = build_styled_button(
-            rich_semibold("Add & Insert into Script", FONT_SIZE_BODY_PX, ink_color),
-            fill_color,
-            Color32::TRANSPARENT,
-            CORNER_RADIUS_SM_PX,
+        let insert_button = add_primary_cta(
+            ui,
+            "Add & Insert into Script",
             vec2(180.0, 28.0),
+            can_add_and_insert,
         );
-        let insert_response = ui.add_enabled(can_add_and_insert, insert_button);
+        let insert_response = insert_button;
         if insert_response.clicked() {
             actions.push(BlueprintsModalAction::AddStarterCustomTile {
                 tile_id: tile.id.to_string(),
@@ -359,9 +358,13 @@ fn render_starter_tile_detail(
         }
 
         let add_button = build_styled_button(
-            rich_semibold("Add to My Blocks", FONT_SIZE_BODY_PX, TEXT_PRIMARY),
-            SURFACE_ELEVATED,
-            BORDER_STRONG,
+            rich_semibold(
+                "Add to My Blocks",
+                FONT_SIZE_BODY_PX,
+                palette().text_primary,
+            ),
+            palette().surface_elevated,
+            palette().border_strong,
             CORNER_RADIUS_SM_PX,
             vec2(138.0, 28.0),
         );

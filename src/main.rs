@@ -14,7 +14,7 @@ use clickforge::linux::create_linux_runtime_with_self_guard;
 use clickforge::models::TrayUiEvent;
 use clickforge::storage::{AppSettings, CustomBlockRepository, ScriptRepository, SettingsStore};
 use clickforge::tray::spawn_system_tray;
-use clickforge::ui::{ClickForgeWorkbenchApp, WorkbenchLaunchBundle, apply_forge_slate_theme};
+use clickforge::ui::{ClickForgeWorkbenchApp, WorkbenchLaunchBundle, apply_clickforge_themes};
 
 const WINDOW_TITLE: &str = "ClickForge";
 const WAYLAND_APP_ID: &str = "clickforge";
@@ -185,6 +185,7 @@ fn main() -> ExitCode {
         self_window_active_flag,
     };
 
+    let initial_theme = launch_bundle.settings.theme;
     let shared_context_for_creator = Arc::clone(&shared_egui_context);
     info!("Launching ClickForge native desktop workbench");
 
@@ -192,7 +193,7 @@ fn main() -> ExitCode {
         WINDOW_TITLE,
         native_options,
         Box::new(move |creation_context| {
-            apply_forge_slate_theme(&creation_context.egui_ctx);
+            apply_clickforge_themes(&creation_context.egui_ctx, initial_theme);
             if let Ok(mut guard) = shared_context_for_creator.lock() {
                 *guard = Some(creation_context.egui_ctx.clone());
             }

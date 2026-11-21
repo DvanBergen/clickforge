@@ -2,20 +2,19 @@ mod row_builder;
 
 use egui::{
     Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout,
-    Margin, Modal, Modifiers, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    TextEdit, Ui, pos2, vec2,
+    Margin, Modifiers, Painter, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    Ui, pos2, vec2,
 };
 
 use crate::models::{ActiveWindowSnapshot, GameTargetRule, RunningProcessEntry, TargetMatchMode};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_PILL_PX,
-    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX, FONT_SIZE_SMALL_PX,
-    INK_ON_ACCENT, SURFACE_ELEVATED, SURFACE_HOVER, SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY,
-    font_family_semibold, rich_bold, rich_semibold,
+    CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_HEADING_PX,
+    FONT_SIZE_SMALL_PX, add_primary_cta, build_themed_modal, font_family_semibold, palette,
+    rich_bold, rich_semibold,
 };
 
 use row_builder::{
-    BADGE_ACCENT, BadgePalette, PickerRowItem, SELF_APP_TOOLTIP, build_active_tab_rows,
+    BadgePalette, PickerRowItem, SELF_APP_TOOLTIP, badge_accent_colors, build_active_tab_rows,
 };
 
 const PICKER_MODAL_WIDTH_PX: f32 = 780.0;
@@ -129,21 +128,8 @@ pub fn render_target_picker_modal(
         emitted_actions.push(TargetPickerAction::RefreshTargets);
     }
 
-    let modal_frame = Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_STRONG))
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-        .shadow(
-            egui_context
-                .style_of(egui::Theme::Dark)
-                .visuals
-                .window_shadow,
-        )
-        .inner_margin(Margin::same(16));
-
-    let modal_response = Modal::new(Id::unique("target_picker_modal"))
-        .frame(modal_frame)
-        .show(egui_context, |ui| {
+    let modal_response =
+        build_themed_modal(Id::unique("target_picker_modal"), 16).show(egui_context, |ui| {
             ui.set_width(PICKER_MODAL_WIDTH_PX);
             render_top_bar(
                 ui,
@@ -236,7 +222,7 @@ fn render_top_bar(
         ui.label(rich_bold(
             "Attach Process / Window",
             FONT_SIZE_HEADING_PX,
-            TEXT_PRIMARY,
+            palette().text_primary,
         ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
@@ -266,9 +252,17 @@ fn render_top_bar(
         ] {
             let is_active = picker_state.active_tab == tab_kind;
             let (fill, border, ink) = if is_active {
-                (ACCENT_PRIMARY, ACCENT_PRIMARY, INK_ON_ACCENT)
+                (
+                    palette().accent_primary,
+                    palette().accent_primary,
+                    palette().accent_ink_on_solid,
+                )
             } else {
-                (SURFACE_ELEVATED, BORDER_SUBTLE, TEXT_PRIMARY)
+                (
+                    palette().surface_elevated,
+                    palette().border_subtle,
+                    palette().text_primary,
+                )
             };
             let button = Button::new(rich_semibold(label_text, FONT_SIZE_BODY_PX, ink))
                 .fill(fill)
@@ -282,9 +276,13 @@ fn render_top_bar(
         ui.add_space(6.0);
         let is_games_only = picker_state.is_games_only_enabled;
         let (fill, ink, border) = if is_games_only {
-            BADGE_ACCENT
+            badge_accent_colors()
         } else {
-            (SURFACE_ELEVATED, TEXT_MUTED, BORDER_SUBTLE)
+            (
+                palette().surface_elevated,
+                palette().text_muted,
+                palette().border_subtle,
+            )
         };
         let games_chip = Button::new(rich_semibold("Games Only", FONT_SIZE_SMALL_PX, ink))
             .fill(fill)
@@ -409,13 +407,13 @@ fn paint_picker_row(
     let (row_rect, response) = ui.allocate_exact_size(row_size, sense);
     let is_hovered = response.hovered();
     let (fill, border) = if row_item.is_self_app {
-        (SURFACE_PANEL, BORDER_SUBTLE)
+        (palette().surface_panel, palette().border_subtle)
     } else if is_selected {
-        (SURFACE_HOVER, ACCENT_PRIMARY)
+        (palette().surface_hover, palette().accent_primary)
     } else if is_hovered {
-        (SURFACE_HOVER, BORDER_STRONG)
+        (palette().surface_hover, palette().border_strong)
     } else {
-        (SURFACE_ELEVATED, BORDER_SUBTLE)
+        (palette().surface_elevated, palette().border_subtle)
     };
 
     let viewport_clip = ui.clip_rect();
@@ -436,7 +434,7 @@ fn paint_picker_row(
             pos2(bar_left_x_px, row_rect.min.y + 4.0),
             pos2(bar_left_x_px + ACCENT_BAR_WIDTH_PX, row_rect.max.y - 4.0),
         );
-        painter.rect_filled(bar_rect, CornerRadius::same(2), ACCENT_PRIMARY);
+        painter.rect_filled(bar_rect, CornerRadius::same(2), palette().accent_primary);
     }
 
     let top_y_px = row_rect.min.y + 17.5;
@@ -450,9 +448,9 @@ fn paint_picker_row(
         pos2(title_max_x_px, row_rect.max.y),
     );
     let title_ink = if row_item.is_self_app {
-        TEXT_MUTED
+        palette().text_muted
     } else {
-        TEXT_PRIMARY
+        palette().text_primary
     };
     let title_font = FontId::new(FONT_SIZE_BODY_PX, font_family_semibold());
     ui.painter()
@@ -471,7 +469,7 @@ fn paint_picker_row(
         Align2::LEFT_CENTER,
         &row_item.subtitle,
         subtitle_font,
-        TEXT_MUTED,
+        palette().text_muted,
     );
 
     let cursor_icon = if row_item.is_self_app {
@@ -548,8 +546,8 @@ fn render_empty_state(
     };
 
     Frame::NONE
-        .fill(SURFACE_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().surface_elevated)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::same(18))
         .show(ui, |ui| {
@@ -559,7 +557,7 @@ fn render_empty_state(
                 ui.label(
                     RichText::new(message)
                         .size(FONT_SIZE_BODY_PX)
-                        .color(TEXT_MUTED),
+                        .color(palette().text_muted),
                 );
                 ui.add_space(12.0);
                 let row_width_px = if has_filters { 390.0 } else { 280.0 };
@@ -584,9 +582,13 @@ fn render_empty_state(
 
 fn render_action_chip(ui: &mut Ui, label_text: &str, is_accent: bool) -> bool {
     let (fill, ink, border) = if is_accent {
-        BADGE_ACCENT
+        badge_accent_colors()
     } else {
-        (SURFACE_PANEL, TEXT_PRIMARY, BORDER_STRONG)
+        (
+            palette().surface_panel,
+            palette().text_primary,
+            palette().border_strong,
+        )
     };
     let button = Button::new(rich_semibold(label_text, FONT_SIZE_SMALL_PX, ink))
         .fill(fill)
@@ -604,7 +606,7 @@ fn render_bottom_controls(
         ui.label(rich_semibold(
             "Matching Strategy:",
             FONT_SIZE_SMALL_PX,
-            TEXT_MUTED,
+            palette().text_muted,
         ));
         let mode = &mut picker_state.match_mode;
         ui.radio_value(
@@ -623,20 +625,19 @@ fn render_bottom_controls(
         let global_button =
             Button::new(RichText::new("Switch to Global Scope").size(FONT_SIZE_SMALL_PX))
                 .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE));
+                .stroke(Stroke::new(1.0, palette().border_subtle));
         if ui.add(global_button).clicked() {
             emitted_actions.push(TargetPickerAction::SetScopeGlobal);
             picker_state.close();
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let attach_text =
-                rich_semibold("Attach Selected Target", FONT_SIZE_BODY_PX, INK_ON_ACCENT);
-            let attach_button = Button::new(attach_text)
-                .fill(ACCENT_PRIMARY)
-                .stroke(Stroke::NONE);
-            let response = ui
-                .add_enabled(candidate_rule.is_some(), attach_button)
-                .on_hover_text("Attach the highlighted target (Enter)");
+            let response = add_primary_cta(
+                ui,
+                "Attach Selected Target",
+                egui::Vec2::ZERO,
+                candidate_rule.is_some(),
+            )
+            .on_hover_text("Attach the highlighted target (Enter)");
             if response.clicked()
                 && let Some(selected_rule) = candidate_rule
             {

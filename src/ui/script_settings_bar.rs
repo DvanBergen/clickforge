@@ -12,11 +12,9 @@ use crate::models::{
     inspect_script_validation_with_custom_blocks,
 };
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE,
     CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX,
-    INK_ON_ACCENT, STATUS_DANGER_SOLID, STATUS_RUNNING, STATUS_RUNNING_INK, STATUS_RUNNING_TINT,
-    SURFACE_CODE, SURFACE_ELEVATED, SURFACE_HOVER, TEXT_MUTED, TEXT_PRIMARY, build_styled_button,
-    font_family_semibold, rich_bold, rich_semibold,
+    add_primary_button, build_styled_button, font_family_semibold, palette, rich_bold,
+    rich_semibold,
 };
 
 use context_controls::render_row_two_context_strip;
@@ -224,7 +222,7 @@ fn render_empty_settings_bar(
         ui.label(
             RichText::new("No active script selected.")
                 .size(FONT_SIZE_BODY_PX)
-                .color(TEXT_MUTED),
+                .color(palette().text_muted),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             render_stop_all_button(ui, snapshot.is_emergency_stopped, emitted_actions);
@@ -247,9 +245,9 @@ fn render_inline_script_name_field(
         .unwrap_or(false);
 
     let (fill_color, border_color) = if is_focused {
-        (SURFACE_CODE, ACCENT_PRIMARY)
+        (palette().surface_code, palette().accent_primary)
     } else if was_hovered {
-        (SURFACE_ELEVATED, BORDER_SUBTLE)
+        (palette().surface_elevated, palette().border_subtle)
     } else {
         (Color32::TRANSPARENT, Color32::TRANSPARENT)
     };
@@ -310,8 +308,8 @@ fn render_mode_segmented_pill(
     };
 
     Frame::NONE
-        .fill(BG_CANVAS)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().bg_canvas)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_PILL_PX))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
@@ -321,15 +319,15 @@ fn render_mode_segmented_pill(
                     let is_selected = *mode == candidate_mode;
                     let (label, fill, border) = if is_selected {
                         (
-                            rich_semibold(label_text, FONT_SIZE_SMALL_PX, TEXT_PRIMARY),
-                            SURFACE_HOVER,
-                            BORDER_STRONG,
+                            rich_semibold(label_text, FONT_SIZE_SMALL_PX, palette().text_primary),
+                            palette().surface_hover,
+                            palette().border_strong,
                         )
                     } else {
                         (
                             RichText::new(label_text)
                                 .size(FONT_SIZE_SMALL_PX)
-                                .color(TEXT_MUTED),
+                                .color(palette().text_muted),
                             Color32::TRANSPARENT,
                             Color32::TRANSPARENT,
                         )
@@ -443,12 +441,17 @@ fn render_enable_button(
     let (enable_label, enable_fill, enable_ink, enable_border) = if script.is_enabled {
         (
             "Enabled",
-            STATUS_RUNNING_TINT,
-            STATUS_RUNNING_INK,
-            STATUS_RUNNING,
+            palette().status_running_tint,
+            palette().status_running_ink,
+            palette().status_running,
         )
     } else {
-        ("Enable", SURFACE_ELEVATED, TEXT_PRIMARY, BORDER_STRONG)
+        (
+            "Enable",
+            palette().surface_elevated,
+            palette().text_primary,
+            palette().border_strong,
+        )
     };
     let can_toggle_enable = is_valid || script.is_enabled;
     let enable_response = ui.add_enabled(
@@ -490,22 +493,29 @@ fn render_save_button(
         .map(|issue| issue.message.as_str())
         .unwrap_or("Resolve setup issues first.");
 
-    let (save_fill, save_ink, save_border) = if is_dirty && is_valid {
-        (ACCENT_PRIMARY, INK_ON_ACCENT, ACCENT_PRIMARY)
-    } else {
-        (Color32::TRANSPARENT, TEXT_MUTED, BORDER_SUBTLE)
-    };
     let save_label = if is_dirty { "Save *" } else { "Save" };
-    let save_response = ui.add_enabled(
-        is_valid,
-        build_styled_button(
-            rich_semibold(save_label, FONT_SIZE_SMALL_PX, save_ink),
-            save_fill,
-            save_border,
-            CORNER_RADIUS_SM_PX,
+    let save_response = if is_dirty && is_valid {
+        add_primary_button(
+            ui,
+            rich_semibold(
+                save_label,
+                FONT_SIZE_SMALL_PX,
+                palette().accent_ink_on_solid,
+            ),
             vec2(64.0, HEADER_CONTROL_HEIGHT_PX),
-        ),
-    );
+        )
+    } else {
+        ui.add_enabled(
+            is_valid,
+            build_styled_button(
+                rich_semibold(save_label, FONT_SIZE_SMALL_PX, palette().text_muted),
+                Color32::TRANSPARENT,
+                palette().border_subtle,
+                CORNER_RADIUS_SM_PX,
+                vec2(64.0, HEADER_CONTROL_HEIGHT_PX),
+            ),
+        )
+    };
     if save_response.clicked() {
         emitted_actions.push(SettingsBarAction::SaveActiveScript);
     }
@@ -526,11 +536,15 @@ fn render_stop_all_button(
     is_emergency_stopped: bool,
     emitted_actions: &mut Vec<SettingsBarAction>,
 ) {
-    let stop_button = Button::new(rich_bold("STOP ALL", FONT_SIZE_SMALL_PX, Color32::WHITE))
-        .fill(STATUS_DANGER_SOLID)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
-        .min_size(vec2(80.0, HEADER_CONTROL_HEIGHT_PX));
+    let stop_button = Button::new(rich_bold(
+        "STOP ALL",
+        FONT_SIZE_SMALL_PX,
+        palette().status_danger_ink_on_solid,
+    ))
+    .fill(palette().status_danger_solid)
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
+    .min_size(vec2(80.0, HEADER_CONTROL_HEIGHT_PX));
     if ui
         .add(stop_button)
         .on_hover_text(
@@ -544,9 +558,9 @@ fn render_stop_all_button(
     if is_emergency_stopped
         && ui
             .add(build_styled_button(
-                rich_semibold("Resume", FONT_SIZE_SMALL_PX, ACCENT_PRIMARY),
-                ACCENT_PRIMARY_TINT,
-                ACCENT_PRIMARY,
+                rich_semibold("Resume", FONT_SIZE_SMALL_PX, palette().accent_primary),
+                palette().accent_tint,
+                palette().accent_primary,
                 CORNER_RADIUS_SM_PX,
                 vec2(0.0, HEADER_CONTROL_HEIGHT_PX),
             ))
@@ -562,6 +576,6 @@ fn paint_subtle_horizontal_divider(ui: &mut Ui) {
     let (divider_rect, _) = ui.allocate_exact_size(vec2(available_width_px, 1.0), Sense::hover());
     ui.painter().line_segment(
         [divider_rect.left_center(), divider_rect.right_center()],
-        Stroke::new(1.0, BORDER_SUBTLE),
+        Stroke::new(1.0, palette().border_subtle),
     );
 }

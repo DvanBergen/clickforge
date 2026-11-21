@@ -4,17 +4,15 @@ use egui::{Align, Color32, Layout, RichText, ScrollArea, Ui, vec2};
 
 use crate::models::{RustCodeSnippet, ScriptMode, all_rust_code_snippets};
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_SM_PX,
-    FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, STATUS_DANGER_SOLID, STATUS_INFO_INK, SURFACE_ELEVATED,
-    SURFACE_PANEL, TEXT_MUTED, TEXT_PRIMARY, build_styled_button, render_badge_pill, rich_bold,
-    rich_semibold,
+    CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX, add_primary_cta,
+    build_styled_button, palette, render_badge_pill, rich_bold, rich_semibold,
 };
 
 use super::preview::{render_rust_code_preview, render_script_creation_fields};
 use super::{
     BlueprintsModalAction, BlueprintsModalState, FOOTER_HEIGHT_PX, MODAL_BODY_HEIGHT_PX,
-    primary_cta_colors, render_catalog_list_card, render_empty_filter_box,
-    render_no_selection_placeholder, render_two_column_body,
+    render_catalog_list_card, render_empty_filter_box, render_no_selection_placeholder,
+    render_two_column_body,
 };
 
 const RUST_FULL_PREVIEW_HEIGHT_PX: f32 = 136.0;
@@ -107,16 +105,27 @@ fn render_rust_snippet_group(
     ui.label(rich_semibold(
         section_heading,
         FONT_SIZE_SMALL_PX,
-        TEXT_MUTED,
+        palette().text_muted,
     ));
     ui.add_space(3.0);
     let (badge_label, badge_palette) = if want_full_scripts {
         (
             "FULL",
-            (ACCENT_PRIMARY_TINT, ACCENT_PRIMARY, ACCENT_PRIMARY),
+            (
+                palette().accent_tint,
+                palette().accent_primary,
+                palette().accent_primary,
+            ),
         )
     } else {
-        ("SNIPPET", (SURFACE_PANEL, STATUS_INFO_INK, STATUS_INFO_INK))
+        (
+            "SNIPPET",
+            (
+                palette().surface_panel,
+                palette().status_info_ink,
+                palette().status_info_ink,
+            ),
+        )
     };
 
     for snippet in group_items {
@@ -154,38 +163,38 @@ fn render_rust_snippet_detail(
                 ui.label(rich_bold(
                     snippet.name,
                     FONT_SIZE_BODY_PX + 1.0,
-                    TEXT_PRIMARY,
+                    palette().text_primary,
                 ));
                 if snippet.is_full_script {
                     render_badge_pill(
                         ui,
                         "FULL",
-                        ACCENT_PRIMARY_TINT,
-                        ACCENT_PRIMARY,
-                        ACCENT_PRIMARY,
+                        palette().accent_tint,
+                        palette().accent_primary,
+                        palette().accent_primary,
                     );
                 } else {
                     render_badge_pill(
                         ui,
                         "SNIPPET",
-                        SURFACE_ELEVATED,
-                        STATUS_INFO_INK,
-                        STATUS_INFO_INK,
+                        palette().surface_elevated,
+                        palette().status_info_ink,
+                        palette().status_info_ink,
                     );
                 }
                 render_badge_pill(
                     ui,
                     snippet.category,
-                    SURFACE_ELEVATED,
-                    TEXT_MUTED,
-                    BORDER_SUBTLE,
+                    palette().surface_elevated,
+                    palette().text_muted,
+                    palette().border_subtle,
                 );
             });
             ui.add_space(4.0);
             ui.label(
                 RichText::new(snippet.summary)
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
             );
             ui.add_space(6.0);
 
@@ -212,7 +221,7 @@ fn render_rust_snippet_detail(
                         "Inserts at the active Rust Editor cursor, or inside the main while loop when unfocused.",
                     )
                     .size(FONT_SIZE_SMALL_PX)
-                    .color(TEXT_MUTED),
+                    .color(palette().text_muted),
                 );
             }
         });
@@ -232,15 +241,12 @@ fn render_rust_snippet_footer(
 ) {
     if !snippet.is_full_script {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (fill_color, ink_color) = primary_cta_colors(is_rust_mode);
-            let insert_button = build_styled_button(
-                rich_semibold("Insert into Rust Editor", FONT_SIZE_BODY_PX, ink_color),
-                fill_color,
-                Color32::TRANSPARENT,
-                CORNER_RADIUS_SM_PX,
+            let response = add_primary_cta(
+                ui,
+                "Insert into Rust Editor",
                 vec2(176.0, 28.0),
+                is_rust_mode,
             );
-            let response = ui.add_enabled(is_rust_mode, insert_button);
             if response.clicked() {
                 actions.push(BlueprintsModalAction::InsertRustSnippet {
                     snippet_id: snippet.id.to_string(),
@@ -265,8 +271,12 @@ fn render_rust_snippet_footer(
     ui.horizontal(|ui| {
         if is_confirm_armed {
             let confirm_button = build_styled_button(
-                rich_semibold("Confirm Overwrite?", FONT_SIZE_SMALL_PX, Color32::WHITE),
-                STATUS_DANGER_SOLID,
+                rich_semibold(
+                    "Confirm Overwrite?",
+                    FONT_SIZE_SMALL_PX,
+                    palette().status_danger_ink_on_solid,
+                ),
+                palette().status_danger_solid,
                 Color32::TRANSPARENT,
                 CORNER_RADIUS_SM_PX,
                 vec2(138.0, 28.0),
@@ -291,10 +301,10 @@ fn render_rust_snippet_footer(
                 rich_semibold(
                     "Load into Active Rust Editor",
                     FONT_SIZE_SMALL_PX,
-                    TEXT_PRIMARY,
+                    palette().text_primary,
                 ),
-                SURFACE_ELEVATED,
-                BORDER_STRONG,
+                palette().surface_elevated,
+                palette().border_strong,
                 CORNER_RADIUS_SM_PX,
                 vec2(0.0, 28.0),
             );
@@ -312,15 +322,9 @@ fn render_rust_snippet_footer(
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (fill_color, ink_color) = primary_cta_colors(can_create);
-            let create_button = build_styled_button(
-                rich_semibold("Create New Rust Script", FONT_SIZE_BODY_PX, ink_color),
-                fill_color,
-                Color32::TRANSPARENT,
-                CORNER_RADIUS_SM_PX,
-                vec2(174.0, 28.0),
-            );
-            if ui.add_enabled(can_create, create_button).clicked() {
+            let create_button =
+                add_primary_cta(ui, "Create New Rust Script", vec2(174.0, 28.0), can_create);
+            if create_button.clicked() {
                 actions.push(BlueprintsModalAction::CreateRustBlueprintScript {
                     snippet_id: snippet.id.to_string(),
                     name: trimmed_name,

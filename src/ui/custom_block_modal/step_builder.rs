@@ -1,6 +1,6 @@
 use egui::{
     Align, Button, Color32, CornerRadius, Frame, Id, Layout, Margin, Popup, PopupCloseBehavior,
-    RichText, ScrollArea, Stroke, Theme, Ui, vec2,
+    RichText, ScrollArea, Stroke, Ui, vec2,
 };
 
 use crate::models::validation::MAX_BLOCK_NESTING_DEPTH;
@@ -12,11 +12,10 @@ use crate::ui::block_field_editors::render_statement_inline_fields;
 use crate::ui::block_palette::templates::{PALETTE_TEMPLATES, build_default_statement_kind};
 use crate::ui::custom_block_modal::CustomBlockModalState;
 use crate::ui::theme::{
-    ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE,
     BlockVisualColors, CORNER_RADIUS_MD_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX,
-    FONT_SIZE_SMALL_PX, STATUS_DANGER_INK, SURFACE_ELEVATED, SURFACE_PANEL, TEXT_MUTED,
-    TEXT_PRIMARY, block_visual_colors, build_styled_button, category_color,
-    custom_block_visual_colors, paint_status_dot, render_badge_pill, rich_mono_bold, rich_semibold,
+    FONT_SIZE_SMALL_PX, block_visual_colors, build_styled_button, category_color,
+    custom_block_visual_colors, paint_status_dot, palette, render_badge_pill, rich_mono_bold,
+    rich_semibold,
 };
 
 const STEPS_SCROLL_MAX_HEIGHT_PX: f32 = 310.0;
@@ -45,13 +44,17 @@ pub(super) fn render_steps_section(
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(rich_semibold("Steps", FONT_SIZE_BODY_PX, TEXT_PRIMARY));
+        ui.label(rich_semibold(
+            "Steps",
+            FONT_SIZE_BODY_PX,
+            palette().text_primary,
+        ));
         render_badge_pill(
             ui,
             &format!("{total_steps} / {MAX_CUSTOM_BLOCK_STEPS}"),
-            SURFACE_ELEVATED,
-            TEXT_MUTED,
-            BORDER_SUBTLE,
+            palette().surface_elevated,
+            palette().text_muted,
+            palette().border_subtle,
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add_button = build_styled_button(
@@ -59,20 +62,20 @@ pub(super) fn render_steps_section(
                     "+ Add Step ▾",
                     FONT_SIZE_SMALL_PX,
                     if can_add_step {
-                        ACCENT_PRIMARY
+                        palette().accent_primary
                     } else {
-                        TEXT_MUTED
+                        palette().text_muted
                     },
                 ),
                 if can_add_step {
-                    ACCENT_PRIMARY_TINT
+                    palette().accent_tint
                 } else {
-                    SURFACE_ELEVATED
+                    palette().surface_elevated
                 },
                 if can_add_step {
-                    ACCENT_PRIMARY
+                    palette().accent_primary
                 } else {
-                    BORDER_SUBTLE
+                    palette().border_subtle
                 },
                 CORNER_RADIUS_SM_PX,
                 vec2(104.0, 26.0),
@@ -98,8 +101,8 @@ pub(super) fn render_steps_section(
 
     ui.add_space(6.0);
     Frame::NONE
-        .fill(BG_CANVAS)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().bg_canvas)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
@@ -110,7 +113,7 @@ pub(super) fn render_steps_section(
                     ui.label(rich_semibold(
                         "No steps in this tile yet",
                         FONT_SIZE_BODY_PX,
-                        TEXT_PRIMARY,
+                        palette().text_primary,
                     ));
                     ui.add_space(4.0);
                     ui.label(
@@ -118,7 +121,7 @@ pub(super) fn render_steps_section(
                             "Click + Add Step above to compose clicks, holds, waits, keys, or control flow.",
                         )
                         .size(FONT_SIZE_SMALL_PX)
-                        .color(TEXT_MUTED),
+                        .color(palette().text_muted),
                     );
                     ui.add_space(14.0);
                 });
@@ -196,8 +199,13 @@ fn render_modal_step_slice(
 
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
-                        if render_step_order_button(ui, "×", STATUS_DANGER_INK, true, "Delete step")
-                        {
+                        if render_step_order_button(
+                            ui,
+                            "×",
+                            palette().status_danger_ink,
+                            true,
+                            "Delete step",
+                        ) {
                             deferred_mutation = Some(StepSliceMutation::Delete(step_index));
                         }
                         if render_step_order_button(
@@ -328,14 +336,18 @@ fn render_modal_branch_box(
 ) {
     ui.add_space(6.0);
     Frame::NONE
-        .fill(BG_CANVAS)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette().bg_canvas)
+        .stroke(Stroke::new(1.0, palette().border_subtle))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(rich_semibold(branch_label, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+                ui.label(rich_semibold(
+                    branch_label,
+                    FONT_SIZE_SMALL_PX,
+                    palette().text_muted,
+                ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let can_add_child = *total_steps < MAX_CUSTOM_BLOCK_STEPS;
                     let add_child = build_styled_button(
@@ -343,16 +355,16 @@ fn render_modal_branch_box(
                             "+ Step ▾",
                             FONT_SIZE_SMALL_PX,
                             if can_add_child {
-                                TEXT_PRIMARY
+                                palette().text_primary
                             } else {
-                                TEXT_MUTED
+                                palette().text_muted
                             },
                         ),
-                        SURFACE_ELEVATED,
+                        palette().surface_elevated,
                         if can_add_child {
-                            BORDER_STRONG
+                            palette().border_strong
                         } else {
-                            BORDER_SUBTLE
+                            palette().border_subtle
                         },
                         CORNER_RADIUS_SM_PX,
                         vec2(64.0, 20.0),
@@ -402,16 +414,10 @@ fn render_add_step_popup(
 ) -> Option<StatementKind> {
     let mut selected_kind: Option<StatementKind> = None;
     let popup_frame = Frame::NONE
-        .fill(SURFACE_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_STRONG))
+        .fill(palette().surface_panel)
+        .stroke(Stroke::new(1.0, palette().border_strong))
         .corner_radius(CornerRadius::same(CORNER_RADIUS_MD_PX))
-        .shadow(
-            trigger_response
-                .ctx
-                .style_of(Theme::Dark)
-                .visuals
-                .popup_shadow,
-        )
+        .shadow(palette().popup_shadow)
         .inner_margin(Margin::same(8));
 
     Popup::from_toggle_button_response(trigger_response)
@@ -436,7 +442,11 @@ fn render_add_step_popup(
                         }
                         ui.horizontal(|ui| {
                             paint_status_dot(ui, category_color(*category), 3.5);
-                            ui.label(rich_semibold(*group_title, FONT_SIZE_SMALL_PX, TEXT_MUTED));
+                            ui.label(rich_semibold(
+                                *group_title,
+                                FONT_SIZE_SMALL_PX,
+                                palette().text_muted,
+                            ));
                         });
                         for template in PALETTE_TEMPLATES
                             .iter()
@@ -446,7 +456,11 @@ fn render_add_step_popup(
                                 template.is_container,
                                 target_nesting_depth,
                             );
-                            let label_color = if is_allowed { TEXT_PRIMARY } else { TEXT_MUTED };
+                            let label_color = if is_allowed {
+                                palette().text_primary
+                            } else {
+                                palette().text_muted
+                            };
                             let item_button = Button::new(rich_semibold(
                                 template.title,
                                 FONT_SIZE_SMALL_PX,
@@ -476,14 +490,21 @@ fn render_add_step_popup(
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             paint_status_dot(ui, category_color(BlockCategory::Custom), 3.5);
-                            ui.label(rich_semibold("My Blocks", FONT_SIZE_SMALL_PX, TEXT_MUTED));
+                            ui.label(rich_semibold(
+                                "My Blocks",
+                                FONT_SIZE_SMALL_PX,
+                                palette().text_muted,
+                            ));
                         });
                         for custom_tile in callable_tiles {
                             let label = format!("★ {}", custom_tile.name);
-                            let item_button =
-                                Button::new(rich_semibold(label, FONT_SIZE_SMALL_PX, TEXT_PRIMARY))
-                                    .frame(false)
-                                    .min_size(vec2(ui.available_width(), 22.0));
+                            let item_button = Button::new(rich_semibold(
+                                label,
+                                FONT_SIZE_SMALL_PX,
+                                palette().text_primary,
+                            ))
+                            .frame(false)
+                            .min_size(vec2(ui.available_width(), 22.0));
                             if ui.add(item_button).clicked() {
                                 selected_kind = Some(StatementKind::RunCustomBlock {
                                     custom_block_id: custom_tile.id.clone(),
@@ -506,9 +527,13 @@ fn render_step_order_button(
     is_enabled: bool,
     tooltip: &str,
 ) -> bool {
-    let display_color = if is_enabled { ink_color } else { TEXT_MUTED };
+    let display_color = if is_enabled {
+        ink_color
+    } else {
+        palette().text_muted
+    };
     let button = Button::new(rich_mono_bold(symbol, FONT_SIZE_SMALL_PX, display_color))
-        .fill(Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 72))
+        .fill(palette().block_chip_idle_overlay)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX))
         .min_size(vec2(
