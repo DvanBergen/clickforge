@@ -1,6 +1,6 @@
 use crate::models::{
     CoordinatorCommand, CustomBlockDefinition, StatementBlock, StatementKind,
-    inspect_script_validation_with_custom_blocks, lookup_custom_block,
+    inspect_script_validation_with_libraries, lookup_custom_block,
 };
 use crate::ui::app::ClickForgeWorkbenchApp;
 use crate::ui::custom_block_modal::CustomBlockModalAction;
@@ -130,6 +130,7 @@ impl ClickForgeWorkbenchApp {
         updated_name: &str,
     ) {
         let custom_blocks_snapshot = self.custom_blocks.clone();
+        let recordings_snapshot = self.recordings.clone();
         for script in &mut self.scripts {
             let did_rename = update_cached_custom_block_name_in_slice(
                 &mut script.visual_program.statements,
@@ -140,13 +141,19 @@ impl ClickForgeWorkbenchApp {
                 continue;
             }
             let is_clean_and_valid = !self.dirty_script_ids.contains(&script.id)
-                && inspect_script_validation_with_custom_blocks(script, &custom_blocks_snapshot)
-                    .is_valid();
+                && inspect_script_validation_with_libraries(
+                    script,
+                    &custom_blocks_snapshot,
+                    &recordings_snapshot,
+                )
+                .is_valid();
             if is_clean_and_valid {
                 script.touch_updated_timestamp();
-                let _ = self
-                    .repository
-                    .save_script_with_custom_blocks(script, &custom_blocks_snapshot);
+                let _ = self.repository.save_script_with_libraries(
+                    script,
+                    &custom_blocks_snapshot,
+                    &recordings_snapshot,
+                );
                 let _ = self
                     .coordinator
                     .send_command(CoordinatorCommand::UpsertScript(script.clone()));

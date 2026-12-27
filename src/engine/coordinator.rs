@@ -10,7 +10,7 @@ use clickforge_sdk::{InputTrigger, KeyCode};
 use crate::engine::coordinator_loop::CoordinatorLoop;
 use crate::models::{
     ActiveWindowSnapshot, CompileResultSnapshot, CoordinatorCommand, CoordinatorSnapshot,
-    CustomBlockDefinition, InputSink, InputSubsystemStatus, PhysicalInputReader,
+    CustomBlockDefinition, InputSink, InputSubsystemStatus, PhysicalInputReader, RecordedClip,
     RunningProcessEntry, ScriptDocument, TrayRuntimeState, TriggerInterceptControl,
 };
 
@@ -30,6 +30,7 @@ pub type WindowSnapshotProvider = Arc<
 pub struct CoordinatorStartConfig {
     pub initial_scripts: Vec<ScriptDocument>,
     pub initial_custom_blocks: Vec<CustomBlockDefinition>,
+    pub initial_recordings: Vec<RecordedClip>,
     pub input_sink: Arc<dyn InputSink>,
     pub physical_input: Arc<dyn PhysicalInputReader>,
     pub trigger_intercept: Arc<dyn TriggerInterceptControl>,

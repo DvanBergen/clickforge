@@ -21,6 +21,9 @@ pub(crate) enum PaletteTemplateId {
     MouseDown,
     MouseUp,
     MouseMove,
+    MouseMoveTo,
+    MouseClickAt,
+    HoldInputAndClickAt,
     MouseScroll,
     KeyTap,
     KeyDown,
@@ -57,7 +60,7 @@ const fn define_template(
     }
 }
 
-pub(crate) const PALETTE_TEMPLATES: [PaletteTemplateSpec; 26] = [
+pub(crate) const PALETTE_TEMPLATES: [PaletteTemplateSpec; 29] = [
     define_template(
         PaletteTemplateId::WhileHeld,
         "While Input Held",
@@ -143,6 +146,20 @@ pub(crate) const PALETTE_TEMPLATES: [PaletteTemplateSpec; 26] = [
         false,
     ),
     define_template(
+        PaletteTemplateId::MouseClickAt,
+        "Click Position",
+        "Warps cursor to screen (X, Y) and clicks a mouse button",
+        BlockCategory::Action,
+        false,
+    ),
+    define_template(
+        PaletteTemplateId::HoldInputAndClickAt,
+        "Hold & Click Pos",
+        "Holds a key or mouse button, clicks at screen (X, Y), then always releases",
+        BlockCategory::Action,
+        false,
+    ),
+    define_template(
         PaletteTemplateId::MouseHoldWhilePressed,
         "Mouse Hold / Drag",
         "Hold mouse button while physical input stays pressed (supports real clicks and dragging)",
@@ -167,6 +184,13 @@ pub(crate) const PALETTE_TEMPLATES: [PaletteTemplateSpec; 26] = [
         PaletteTemplateId::MouseMove,
         "Mouse Move",
         "Moves the pointer by a relative pixel offset",
+        BlockCategory::Action,
+        false,
+    ),
+    define_template(
+        PaletteTemplateId::MouseMoveTo,
+        "Move Mouse To",
+        "Moves the pointer to absolute screen coordinates (X, Y)",
         BlockCategory::Action,
         false,
     ),
@@ -334,6 +358,23 @@ pub(crate) fn build_default_statement_kind(template_id: PaletteTemplateId) -> St
         PaletteTemplateId::MouseMove => StatementKind::MouseMoveRelative {
             delta_x_px: 0,
             delta_y_px: 0,
+        },
+        PaletteTemplateId::MouseMoveTo => StatementKind::MouseMoveTo {
+            x_px: 960,
+            y_px: 540,
+        },
+        PaletteTemplateId::MouseClickAt => StatementKind::MouseClickAt {
+            mouse_button: MouseButton::Left,
+            x_px: 960,
+            y_px: 540,
+            hold_duration_ms: 15,
+        },
+        PaletteTemplateId::HoldInputAndClickAt => StatementKind::HoldInputAndClickAt {
+            hold_input: InputTrigger::Key(KeyCode::LeftShift),
+            mouse_button: MouseButton::Left,
+            x_px: 960,
+            y_px: 540,
+            hold_duration_ms: 15,
         },
         PaletteTemplateId::MouseScroll => StatementKind::MouseScroll { vertical_steps: 1 },
         PaletteTemplateId::KeyTap => StatementKind::KeyTap {

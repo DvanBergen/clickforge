@@ -10,7 +10,7 @@ use egui::{
 
 use crate::models::{
     ActiveWindowSnapshot, CoordinatorSnapshot, CustomBlockDefinition, InputSubsystemStatus,
-    ScriptDocument,
+    RecordedClip, ScriptDocument,
 };
 use crate::ui::theme::{
     ACCENT_PRIMARY, BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_MD_PX, CORNER_RADIUS_SM_PX,
@@ -57,6 +57,7 @@ pub enum ActiveDashboardAction {
 pub struct ActiveDashboardViewModel<'frame> {
     pub scripts: &'frame [ScriptDocument],
     pub custom_blocks: &'frame [CustomBlockDefinition],
+    pub recordings: &'frame [RecordedClip],
     pub selected_script_id: Option<&'frame str>,
     pub dirty_script_ids: &'frame HashSet<String>,
     pub snapshot: &'frame CoordinatorSnapshot,

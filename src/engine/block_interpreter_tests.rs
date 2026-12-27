@@ -13,6 +13,7 @@ enum RecordedEvent {
     MouseDown(MouseButton),
     MouseUp(MouseButton),
     MouseMove(i32, i32),
+    MouseMoveAbs(i32, i32),
     MouseScroll(i32),
     KeyDown(KeyCode),
     KeyUp(KeyCode),
@@ -51,6 +52,13 @@ impl InputSink for MockInputSink {
     fn mouse_move_relative(&self, delta_x_px: i32, delta_y_px: i32) -> Result<(), InputError> {
         if let Ok(mut guard) = self.events.lock() {
             guard.push(RecordedEvent::MouseMove(delta_x_px, delta_y_px));
+        }
+        Ok(())
+    }
+
+    fn mouse_move_absolute(&self, x_px: i32, y_px: i32) -> Result<(), InputError> {
+        if let Ok(mut guard) = self.events.lock() {
+            guard.push(RecordedEvent::MouseMoveAbs(x_px, y_px));
         }
         Ok(())
     }
@@ -656,6 +664,7 @@ fn run_custom_block_executes_nested_tiles_and_guards_cycles_and_depth() -> Resul
         VisualExecutionRequest {
             program: &program,
             custom_blocks: &library,
+            recordings: &[],
             input_sink: Arc::clone(&mock_sink) as Arc<dyn InputSink>,
             physical_input: mock_physical,
             abort_flag: &abort_flag,
@@ -698,6 +707,7 @@ fn run_custom_block_executes_nested_tiles_and_guards_cycles_and_depth() -> Resul
         VisualExecutionRequest {
             program: &cycle_program,
             custom_blocks: &[cyclic_tile],
+            recordings: &[],
             input_sink: Arc::clone(&cycle_sink) as Arc<dyn InputSink>,
             physical_input: Arc::new(MockPhysicalInput::default()),
             abort_flag: &abort_flag,

@@ -2,7 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::models::{CustomBlockDefinition, ScriptDocument, validate_script_with_custom_blocks};
+use crate::models::{
+    CustomBlockDefinition, RecordedClip, ScriptDocument, validate_script_with_libraries,
+};
 use crate::storage::{
     StorageError, read_json_bounded, resolve_default_config_dir, write_json_atomically,
 };
@@ -63,7 +65,7 @@ impl ScriptRepository {
 
     /// Validates, backs up any prior copy, and atomically writes a script document to disk.
     pub fn save_script(&self, script: &ScriptDocument) -> Result<PathBuf, StorageError> {
-        self.save_script_with_custom_blocks(script, &[])
+        self.save_script_with_libraries(script, &[], &[])
     }
 
     /// Validates with `custom_blocks`, backs up any prior copy, and atomically writes a script.
@@ -72,7 +74,17 @@ impl ScriptRepository {
         script: &ScriptDocument,
         custom_blocks: &[CustomBlockDefinition],
     ) -> Result<PathBuf, StorageError> {
-        validate_script_with_custom_blocks(script, custom_blocks)?;
+        self.save_script_with_libraries(script, custom_blocks, &[])
+    }
+
+    /// Validates against both custom tiles and saved recordings before atomic persistence.
+    pub fn save_script_with_libraries(
+        &self,
+        script: &ScriptDocument,
+        custom_blocks: &[CustomBlockDefinition],
+        recordings: &[RecordedClip],
+    ) -> Result<PathBuf, StorageError> {
+        validate_script_with_libraries(script, custom_blocks, recordings)?;
         validate_script_id(&script.id)?;
         self.ensure_directories_exist()?;
 

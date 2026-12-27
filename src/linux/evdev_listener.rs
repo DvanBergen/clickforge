@@ -14,6 +14,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::linux::VIRTUAL_DEVICE_NAME;
 use crate::linux::evdev_keymap::{evdev_to_trigger, key_code_to_evdev, trigger_to_evdev};
+use crate::linux::evdev_recorder::{InputRecorder, tap_evdev_batch};
 use crate::linux::trigger_interceptor::{
     GrabbedEventDecision, TriggerInterceptor, classify_grabbed_pointer_event,
 };
@@ -263,6 +264,7 @@ pub fn start_evdev_listener(
     shared_state: Arc<SharedPhysicalInputState>,
     trigger_interceptor: Arc<TriggerInterceptor>,
     uinput_injector: Option<Arc<UinputInjector>>,
+    input_recorder: Arc<InputRecorder>,
 ) -> (EvdevListenerStatus, Receiver<(InputTrigger, bool)>) {
     let (event_sender, event_receiver) = mpsc::sync_channel(INPUT_EVENT_CHANNEL_CAPACITY);
     let empty_existing_paths = HashSet::new();
@@ -293,6 +295,7 @@ pub fn start_evdev_listener(
                 shutdown_flag,
                 shared_state,
                 trigger_interceptor,
+                input_recorder,
                 event_sender,
             );
         });
@@ -315,6 +318,7 @@ fn run_evdev_event_loop(
     shutdown_flag: Arc<AtomicBool>,
     shared_state: Arc<SharedPhysicalInputState>,
     trigger_interceptor: Arc<TriggerInterceptor>,
+    input_recorder: Arc<InputRecorder>,
     event_sender: SyncSender<(InputTrigger, bool)>,
 ) {
     let mut active_intercept_spec: Option<TriggerInterceptSpec> = None;
@@ -361,6 +365,7 @@ fn run_evdev_event_loop(
             &mut device_pool,
             &shared_state,
             &trigger_interceptor,
+            &input_recorder,
             &mut active_intercept_spec,
             &mut is_suppressed_trigger_held,
             &event_sender,
@@ -474,6 +479,7 @@ fn poll_all_devices(
     device_pool: &mut MonitoredDevicePool,
     shared_state: &SharedPhysicalInputState,
     trigger_interceptor: &TriggerInterceptor,
+    input_recorder: &InputRecorder,
     active_intercept_spec: &mut Option<TriggerInterceptSpec>,
     is_suppressed_trigger_held: &mut bool,
     event_sender: &SyncSender<(InputTrigger, bool)>,
@@ -498,6 +504,7 @@ fn poll_all_devices(
             continue;
         }
         processed_any_event = true;
+        tap_evdev_batch(input_recorder, &fetched_events);
 
         if monitored.is_grabbed
             && let Some(active_spec) = *active_intercept_spec

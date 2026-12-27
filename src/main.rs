@@ -12,7 +12,9 @@ use tracing_subscriber::EnvFilter;
 use clickforge::engine::{CoordinatorStartConfig, start_coordinator};
 use clickforge::linux::create_linux_runtime;
 use clickforge::models::TrayUiEvent;
-use clickforge::storage::{AppSettings, CustomBlockRepository, ScriptRepository, SettingsStore};
+use clickforge::storage::{
+    AppSettings, CustomBlockRepository, RecordingRepository, ScriptRepository, SettingsStore,
+};
 use clickforge::tray::spawn_system_tray;
 use clickforge::ui::{ClickForgeWorkbenchApp, WorkbenchLaunchBundle, apply_forge_slate_theme};
 
@@ -105,6 +107,22 @@ fn main() -> ExitCode {
         }
     };
 
+    let recording_repository = match RecordingRepository::new_default() {
+        Ok(rec_repository) => rec_repository,
+        Err(storage_error) => {
+            error!("Failed to initialize ClickForge recording repository: {storage_error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let initial_recordings = match recording_repository.load_all() {
+        Ok(loaded_clips) => loaded_clips,
+        Err(load_error) => {
+            warn!("Failed to load saved recordings, starting with empty library: {load_error}");
+            Vec::new()
+        }
+    };
+
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let shared_egui_context: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
     spawn_signal_bridge_thread(Arc::clone(&shutdown_flag), Arc::clone(&shared_egui_context));
@@ -142,6 +160,7 @@ fn main() -> ExitCode {
     let coordinator_config = CoordinatorStartConfig {
         initial_scripts: initial_scripts.clone(),
         initial_custom_blocks: initial_custom_blocks.clone(),
+        initial_recordings: initial_recordings.clone(),
         input_sink: linux_runtime.input_sink,
         physical_input: linux_runtime.physical_input,
         trigger_intercept: linux_runtime.trigger_intercept,
@@ -168,12 +187,15 @@ fn main() -> ExitCode {
     let launch_bundle = WorkbenchLaunchBundle {
         scripts: initial_scripts,
         custom_blocks: initial_custom_blocks,
+        recordings: initial_recordings,
         repository,
         custom_block_repository,
+        recording_repository,
         settings_store,
         settings,
         coordinator,
         window_watcher: linux_runtime.window_watcher,
+        input_recorder: linux_runtime.input_recorder,
         tray_handle,
         tray_event_receiver,
         shutdown_flag: Arc::clone(&shutdown_flag),

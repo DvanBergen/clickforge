@@ -1,10 +1,12 @@
 mod block_tree;
 pub mod blocks;
 pub mod custom_blocks;
+pub mod recording;
 pub mod runtime_contracts;
 pub mod script;
 pub mod target;
 pub mod validation;
+mod validation_recording;
 
 pub use blocks::{
     BlockCategory, BlockId, BlockSlotTarget, ComparisonOperator, ConditionExpr,
@@ -14,6 +16,11 @@ pub use custom_blocks::{
     CustomBlockColor, CustomBlockDefinition, MAX_CUSTOM_BLOCK_CALL_DEPTH,
     MAX_CUSTOM_BLOCK_NAME_CHARS, MAX_CUSTOM_BLOCK_STEPS, MAX_CUSTOM_BLOCKS, lookup_custom_block,
     validate_custom_block_definition,
+};
+pub use recording::{
+    MAX_RECORDED_CLIPS, MAX_RECORDING_NAME_CHARS, MOTION_COALESCE_WINDOW_US, RecordedClip,
+    RecordingCaptureOptions, convert_events_to_statements, lookup_recorded_clip,
+    validate_recorded_clip, validate_recording_id,
 };
 pub use runtime_contracts::{
     CompileResultSnapshot, CompilerDiagnostic, CoordinatorCommand, CoordinatorSnapshot,
@@ -31,5 +38,6 @@ pub use target::{
 pub use validation::{
     ValidationError, ValidationIssue, ValidationIssueCode, ValidationReport,
     inspect_script_validation, inspect_script_validation_with_custom_blocks,
-    validate_script_for_persistence_and_execution, validate_script_with_custom_blocks,
+    inspect_script_validation_with_libraries, validate_script_for_persistence_and_execution,
+    validate_script_with_custom_blocks, validate_script_with_libraries,
 };

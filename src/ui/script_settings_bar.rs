@@ -6,8 +6,8 @@ use egui::{
 };
 
 use crate::models::{
-    CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptMode, TargetScope,
-    ValidationReport, inspect_script_validation_with_custom_blocks,
+    CoordinatorSnapshot, CustomBlockDefinition, RecordedClip, ScriptDocument, ScriptMode,
+    TargetScope, ValidationReport, inspect_script_validation_with_libraries,
 };
 use crate::ui::theme::{
     ACCENT_PRIMARY, ACCENT_PRIMARY_TINT, BG_CANVAS, BORDER_STRONG, BORDER_SUBTLE,
@@ -65,10 +65,12 @@ pub enum SettingsBarAction {
 }
 
 /// Renders the calm 2-row script header, context strip, and inline setup/safety strip.
+#[allow(clippy::too_many_arguments)]
 pub fn render_script_settings_bar(
     ui: &mut Ui,
     active_script: Option<&mut ScriptDocument>,
     custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
     is_dirty: bool,
     active_key_capture: Option<KeyCaptureTarget>,
     snapshot: &CoordinatorSnapshot,
@@ -79,7 +81,8 @@ pub fn render_script_settings_bar(
         return;
     };
 
-    let validation_report = inspect_script_validation_with_custom_blocks(script, custom_blocks);
+    let validation_report =
+        inspect_script_validation_with_libraries(script, custom_blocks, recordings);
     let is_valid = validation_report.is_valid();
 
     let row_width_px = ui.available_width();

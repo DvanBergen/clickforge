@@ -144,6 +144,23 @@ pub(super) fn render_block_context_menu(
             ui.close();
         }
     }
+    if let StatementKind::MouseMoveTo { .. }
+    | StatementKind::MouseClickAt { .. }
+    | StatementKind::HoldInputAndClickAt { .. } = &block.kind
+        && add_menu_item(ui, "Pick Screen Position…", TEXT_PRIMARY, true)
+    {
+        mutations.push(BlockRenderMutation::StartPositionPick(block.id));
+        ui.close();
+    }
+    if let StatementKind::PlayRecording { recording_id, .. } = &block.kind
+        && add_menu_item(ui, "Unpack Recording Inline", TEXT_PRIMARY, true)
+    {
+        mutations.push(BlockRenderMutation::UnpackRecording {
+            block_id: block.id,
+            recording_id: recording_id.clone(),
+        });
+        ui.close();
+    }
     if add_menu_item(ui, "Save as Custom Tile...", TEXT_PRIMARY, true) {
         mutations.push(BlockRenderMutation::SaveBlockAsCustomTile(block.id));
         ui.close();

@@ -1,12 +1,20 @@
 pub mod context;
 pub mod input_types;
 pub mod ipc_protocol;
+pub mod recording;
 
 pub use context::ScriptContext;
 pub use input_types::{GaussianRangeMs, InputTrigger, KeyCode, MouseButton};
 pub use ipc_protocol::{
     IPC_SOCKET_ENV_VAR, IpcRequest, IpcResponse, MAX_IPC_LINE_BYTES, read_ipc_message,
     write_ipc_message,
+};
+pub use recording::{
+    HOLD_MODIFIER_SETTLE_MS, MAX_PLAYBACK_SPEED, MAX_RECORDED_EVENTS, MAX_RECORDING_DURATION_US,
+    MAX_SCREEN_COORD_PX, MIN_PLAYBACK_SPEED, MIN_SCREEN_COORD_PX, POINTER_WARP_SETTLE_MS,
+    RecordedInputAction, RecordedInputEvent, collect_recorded_keys, collect_recorded_mouse_buttons,
+    recording_duration_us, validate_playback_speed, validate_recorded_events,
+    validate_screen_coords,
 };
 
 use thiserror::Error;
