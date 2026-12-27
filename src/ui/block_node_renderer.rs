@@ -8,11 +8,11 @@ use egui::{
 };
 
 use crate::models::{
-    BlockCategory, BlockId, BlockSlotTarget, CustomBlockDefinition, StatementBlock, StatementKind,
-    ValidationReport, lookup_custom_block,
+    BlockCategory, BlockId, BlockSlotTarget, CustomBlockDefinition, RecordedClip, StatementBlock,
+    StatementKind, ValidationReport, lookup_custom_block,
 };
 use crate::ui::block_field_editors::{render_container_block_sentence, render_leaf_block_sentence};
-use crate::ui::block_palette::{BlockDragPayload, BlockDragState};
+use crate::ui::block_palette::BlockDragState;
 use crate::ui::theme::{
     BlockVisualColors, CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, block_visual_colors,
     current_breathing_pulse_factor, custom_block_visual_colors, font_family_semibold, palette,
@@ -26,7 +26,7 @@ pub(crate) use geometry::{
 use active_halo::paint_active_block_halo;
 use block_actions::{
     is_pointer_over_trailing_controls, paint_validation_warning_badge, render_block_context_menu,
-    render_hover_trailing_actions,
+    render_hover_trailing_actions, start_existing_block_drag,
 };
 use geometry::{C_BLOCK_SPINE_WIDTH_PX, build_c_block_shapes, paint_dashed_rect_border};
 
@@ -65,6 +65,11 @@ pub enum BlockRenderMutation {
         block_id: BlockId,
         custom_block_id: String,
     },
+    StartPositionPick(BlockId),
+    UnpackRecording {
+        block_id: BlockId,
+        recording_id: String,
+    },
 }
 
 /// Shared read-only context passed down during recursive block rendering.
@@ -72,6 +77,7 @@ pub struct BlockRenderContext<'frame> {
     pub active_block_id: Option<BlockId>,
     pub validation_report: &'frame ValidationReport,
     pub custom_blocks: &'frame [CustomBlockDefinition],
+    pub recordings: &'frame [RecordedClip],
     pub pointer_pos: Option<Pos2>,
 }
 
@@ -316,6 +322,7 @@ fn render_statement_node(
                                     &mut block.kind,
                                     visual_colors,
                                     render_context.custom_blocks,
+                                    render_context.recordings,
                                     true,
                                 );
                                 if leaf_outcome.did_edit {
@@ -327,6 +334,19 @@ fn render_statement_node(
                                     mutations.push(BlockRenderMutation::EditCustomBlock(
                                         edit_custom_block_id,
                                     ));
+                                }
+                                if let Some(pick_block_id) = leaf_outcome.pick_position_block_id {
+                                    mutations.push(BlockRenderMutation::StartPositionPick(
+                                        pick_block_id,
+                                    ));
+                                }
+                                if let Some((rec_block_id, recording_id)) =
+                                    leaf_outcome.unpack_recording
+                                {
+                                    mutations.push(BlockRenderMutation::UnpackRecording {
+                                        block_id: rec_block_id,
+                                        recording_id,
+                                    });
                                 }
                             }
                         });
@@ -622,35 +642,6 @@ fn handle_block_drag_and_menu(
     });
 }
 
-fn start_existing_block_drag(
-    block: &StatementBlock,
-    custom_blocks: &[CustomBlockDefinition],
-    drag_state: &mut BlockDragState,
-) {
-    if let StatementKind::RunCustomBlock {
-        custom_block_id, ..
-    } = &block.kind
-        && let Some(definition) = lookup_custom_block(custom_blocks, custom_block_id)
-    {
-        let step_count = definition.total_block_count();
-        let step_word = if step_count == 1 { "step" } else { "steps" };
-        drag_state.start_custom_tile_drag(
-            BlockDragPayload::MoveExistingBlock(block.id),
-            format!("★ {}", definition.name),
-            format!("{step_count} {step_word}"),
-            definition.color,
-        );
-        return;
-    }
-
-    drag_state.start_drag(
-        BlockDragPayload::MoveExistingBlock(block.id),
-        block.kind.title(),
-        summarize_statement_for_ghost(&block.kind),
-        block.kind.category(),
-    );
-}
-
 fn paint_subtle_grip_dots(ui: &mut Ui, dot_base_color: Color32) {
     let (grip_rect, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
     let dot_color = with_alpha(dot_base_color, 130);
@@ -705,65 +696,4 @@ fn find_block_validation_message(
         return None;
     }
     Some(messages.join("\n"))
-}
-
-/// Formats a concise one-line parameter summary for floating drag ghost cards.
-fn summarize_statement_for_ghost(statement_kind: &StatementKind) -> String {
-    match statement_kind {
-        StatementKind::IfThen { condition, .. }
-        | StatementKind::IfThenElse { condition, .. }
-        | StatementKind::WhileCondition { condition, .. } => condition.display_label(),
-        StatementKind::RepeatCount { repeat_count, .. } => format!("{repeat_count} times"),
-        StatementKind::BreakLoop => "Exit current loop".to_string(),
-        StatementKind::StopScript => "End script pass".to_string(),
-        StatementKind::DoNothing => "No action".to_string(),
-        StatementKind::MouseClick {
-            mouse_button,
-            hold_duration_ms,
-        } => format!("{} · {hold_duration_ms} ms", mouse_button.short_label()),
-        StatementKind::MouseDown { mouse_button } | StatementKind::MouseUp { mouse_button } => {
-            mouse_button.display_label().to_string()
-        }
-        StatementKind::MouseHoldWhilePressed {
-            button,
-            watch_input,
-        } => format!(
-            "{} while {}",
-            button.short_label(),
-            watch_input.display_label()
-        ),
-        StatementKind::MouseMoveRelative {
-            delta_x_px,
-            delta_y_px,
-        } => format!("X {delta_x_px}, Y {delta_y_px} px"),
-        StatementKind::MouseScroll { vertical_steps } => format!("{vertical_steps} steps"),
-        StatementKind::KeyTap {
-            key_code,
-            hold_duration_ms,
-        } => format!("{} · {hold_duration_ms} ms", key_code.display_label()),
-        StatementKind::KeyDown { key_code } | StatementKind::KeyUp { key_code } => {
-            key_code.display_label().to_string()
-        }
-        StatementKind::TypeText { text, .. } => format!("\"{text}\""),
-        StatementKind::WaitFixed { delay_ms } => format!("{delay_ms} ms"),
-        StatementKind::WaitRandomUniform {
-            min_delay_ms,
-            max_delay_ms,
-        } => format!("{min_delay_ms}..{max_delay_ms} ms"),
-        StatementKind::WaitRandomGaussian {
-            base_delay_ms,
-            min_offset_ms,
-            max_offset_ms,
-            ..
-        } => format!("{base_delay_ms} + G[{min_offset_ms:.0}..{max_offset_ms:.0}] ms"),
-        StatementKind::SetVariable {
-            variable_name,
-            value,
-        } => format!("{variable_name} = {value}"),
-        StatementKind::ChangeVariable {
-            variable_name,
-            delta_value,
-        } => format!("{variable_name} += {delta_value}"),
-        StatementKind::RunCustomBlock { cached_name, .. } => cached_name.clone(),
-    }
 }

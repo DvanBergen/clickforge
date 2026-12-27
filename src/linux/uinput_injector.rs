@@ -15,6 +15,7 @@ use crate::linux::VIRTUAL_DEVICE_NAME;
 use crate::linux::evdev_keymap::{
     all_virtual_device_keys, key_code_to_evdev, mouse_button_to_evdev,
 };
+use crate::linux::uinput_abs_pointer::UinputAbsPointer;
 use crate::models::runtime_contracts::{InputError, InputSink};
 
 const UINPUT_DEVICE_PATH: &str = "/dev/uinput";
@@ -78,6 +79,7 @@ struct UinputDeviceState {
 /// Persistent Linux `/dev/uinput` virtual mouse and keyboard emitter.
 pub struct UinputInjector {
     device_state: Mutex<UinputDeviceState>,
+    abs_pointer: Option<UinputAbsPointer>,
 }
 
 impl UinputInjector {
@@ -96,11 +98,22 @@ impl UinputInjector {
             .build()
             .map_err(map_uinput_setup_error)?;
 
+        let abs_pointer = match UinputAbsPointer::new() {
+            Ok(pointer) => Some(pointer),
+            Err(abs_error) => {
+                warn!(
+                    "Absolute virtual pointer unavailable (screen position clicks disabled): {abs_error}"
+                );
+                None
+            }
+        };
+
         Ok(Self {
             device_state: Mutex::new(UinputDeviceState {
                 virtual_device,
                 pressed_tracker: PressedCodeTracker::default(),
             }),
+            abs_pointer,
         })
     }
 
@@ -196,6 +209,15 @@ impl InputSink for UinputInjector {
             })
     }
 
+    fn mouse_move_absolute(&self, x_px: i32, y_px: i32) -> Result<(), InputError> {
+        let Some(abs_pointer) = self.abs_pointer.as_ref() else {
+            return Err(InputError::DeviceUnavailable {
+                detail: "Absolute virtual pointer device is unavailable on this host.".to_string(),
+            });
+        };
+        abs_pointer.move_to(x_px, y_px)
+    }
+
     fn mouse_scroll(&self, vertical_steps: i32) -> Result<(), InputError> {
         if vertical_steps == 0 {
             return Ok(());
@@ -280,6 +302,10 @@ impl InputSink for NoopInputSink {
     }
 
     fn mouse_move_relative(&self, _delta_x_px: i32, _delta_y_px: i32) -> Result<(), InputError> {
+        Err(self.unavailable_error())
+    }
+
+    fn mouse_move_absolute(&self, _x_px: i32, _y_px: i32) -> Result<(), InputError> {
         Err(self.unavailable_error())
     }
 

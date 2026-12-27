@@ -5,19 +5,26 @@
 
 use std::collections::HashMap;
 
-use clickforge_sdk::{GaussianRangeMs, InputTrigger, MouseButton};
+use clickforge_sdk::{
+    GaussianRangeMs, HOLD_MODIFIER_SETTLE_MS, InputTrigger, MouseButton, POINTER_WARP_SETTLE_MS,
+    RecordedInputAction,
+};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
 use crate::engine::block_interpreter::MIN_LOOP_YIELD_MICROS;
 use crate::engine::timing::TYPE_TEXT_KEY_HOLD_MS;
 use crate::models::{
-    BlockId, ConditionExpr, CustomBlockDefinition, MAX_CUSTOM_BLOCK_CALL_DEPTH, StatementBlock,
-    StatementKind, TriggerBlock, VisualProgram, lookup_custom_block,
+    BlockId, ConditionExpr, CustomBlockDefinition, MAX_CUSTOM_BLOCK_CALL_DEPTH, RecordedClip,
+    StatementBlock, StatementKind, TriggerBlock, VisualProgram, lookup_custom_block,
+    lookup_recorded_clip,
 };
 
+#[cfg(test)]
+pub use super::rhythm_timeline::compute_program_signature;
 pub use super::rhythm_timeline::{
-    BeatCategory, RhythmSimulationTimeline, SimulatedBeatEvent, compute_program_signature,
+    BeatCategory, RhythmSimulationTimeline, SimulatedBeatEvent,
+    compute_program_signature_with_recordings,
 };
 
 /// Length of the rolling preview window.
@@ -38,12 +45,23 @@ const MIN_ELAPSED_MS: f64 = 1.0;
 const CHANCE_PERCENT_RANGE_MAX: f64 = 100.0;
 
 /// Simulates `program` over the rolling window with a deterministic seeded RNG.
+#[cfg(test)]
 pub fn simulate_rhythm(
     program: &VisualProgram,
     custom_blocks: &[CustomBlockDefinition],
     seed: u64,
 ) -> RhythmSimulationTimeline {
-    let mut simulator = RhythmSimulator::new(program, custom_blocks, seed);
+    simulate_rhythm_with_recordings(program, custom_blocks, &[], seed)
+}
+
+/// Simulates `program` over the rolling window with custom tiles and recorded clips resolved.
+pub fn simulate_rhythm_with_recordings(
+    program: &VisualProgram,
+    custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
+    seed: u64,
+) -> RhythmSimulationTimeline {
+    let mut simulator = RhythmSimulator::new(program, custom_blocks, recordings, seed);
     simulator.run_passes(&program.statements);
     simulator.finish()
 }
@@ -59,6 +77,7 @@ enum SimulationFlow {
 struct RhythmSimulator<'run> {
     trigger: &'run TriggerBlock,
     custom_blocks: &'run [CustomBlockDefinition],
+    recordings: &'run [RecordedClip],
     random_generator: StdRng,
     variables: HashMap<String, f64>,
     custom_call_stack: Vec<&'run str>,
@@ -75,11 +94,13 @@ impl<'run> RhythmSimulator<'run> {
     fn new(
         program: &'run VisualProgram,
         custom_blocks: &'run [CustomBlockDefinition],
+        recordings: &'run [RecordedClip],
         seed: u64,
     ) -> Self {
         Self {
             trigger: &program.trigger,
             custom_blocks,
+            recordings,
             random_generator: StdRng::seed_from_u64(seed),
             variables: HashMap::new(),
             custom_call_stack: Vec::with_capacity(MAX_CUSTOM_BLOCK_CALL_DEPTH),
@@ -183,6 +204,48 @@ impl<'run> RhythmSimulator<'run> {
                 let label = format!("Move {delta_x_px}, {delta_y_px} px");
                 self.emit_beat(BeatCategory::MouseMove, label, 0.0);
             }
+            StatementKind::MouseMoveTo { x_px, y_px } => {
+                let label = format!("Move to ({x_px}, {y_px})");
+                self.emit_beat(BeatCategory::MouseMove, label, 0.0);
+            }
+            StatementKind::MouseClickAt {
+                mouse_button,
+                x_px,
+                y_px,
+                hold_duration_ms,
+            } => {
+                self.advance_clock(POINTER_WARP_SETTLE_MS as f64);
+                let label = format!("Click {} at ({x_px}, {y_px})", mouse_button.display_label());
+                self.emit_beat(BeatCategory::MouseClick, label, *hold_duration_ms as f64);
+            }
+            StatementKind::HoldInputAndClickAt {
+                hold_input,
+                mouse_button,
+                x_px,
+                y_px,
+                hold_duration_ms,
+            } => {
+                self.advance_clock((HOLD_MODIFIER_SETTLE_MS + POINTER_WARP_SETTLE_MS) as f64);
+                let label = format!(
+                    "Hold {} + {} at ({x_px}, {y_px})",
+                    hold_input.display_label(),
+                    mouse_button.display_label()
+                );
+                self.emit_beat(BeatCategory::MouseClick, label, *hold_duration_ms as f64);
+                self.advance_clock(HOLD_MODIFIER_SETTLE_MS as f64);
+            }
+            StatementKind::PlayRecording {
+                recording_id,
+                cached_name,
+                speed_multiplier,
+                duration_ms,
+                ..
+            } => self.simulate_play_recording(
+                recording_id,
+                cached_name,
+                *speed_multiplier,
+                *duration_ms,
+            ),
             StatementKind::MouseScroll { vertical_steps } => {
                 let label = format!("Scroll {vertical_steps}");
                 self.emit_beat(BeatCategory::MouseScroll, label, 0.0);
@@ -315,6 +378,67 @@ impl<'run> RhythmSimulator<'run> {
         self.emit_beat(BeatCategory::MouseHold, label, remaining_ms);
         self.cursor_ms = SIMULATION_WINDOW_MS;
         self.is_halted = true;
+    }
+
+    fn simulate_play_recording(
+        &mut self,
+        recording_id: &str,
+        cached_name: &str,
+        speed_multiplier: f64,
+        fallback_duration_ms: u64,
+    ) {
+        let safe_speed = if speed_multiplier.is_finite() && speed_multiplier > 0.0 {
+            speed_multiplier
+        } else {
+            1.0
+        };
+        let Some(clip) = lookup_recorded_clip(self.recordings, recording_id) else {
+            let label = if cached_name.trim().is_empty() {
+                "Recording".to_string()
+            } else {
+                format!("Play {}", cached_name.trim())
+            };
+            let scaled_duration_ms = (fallback_duration_ms as f64) / safe_speed;
+            self.emit_beat(BeatCategory::MouseHold, label, scaled_duration_ms);
+            return;
+        };
+        if clip.events.is_empty() {
+            return;
+        }
+        let base_cursor_ms = self.cursor_ms;
+        for event in &clip.events {
+            if self.is_halted {
+                break;
+            }
+            let event_offset_ms = (event.at_us as f64) / (1_000.0 * safe_speed);
+            let target_cursor_ms = base_cursor_ms + event_offset_ms;
+            if target_cursor_ms > self.cursor_ms {
+                self.advance_clock(target_cursor_ms - self.cursor_ms);
+            }
+            if self.is_halted {
+                break;
+            }
+            match event.action {
+                RecordedInputAction::MouseDown { mouse_button } => {
+                    let label = format!("Rec {}", mouse_button.display_label());
+                    self.emit_beat(BeatCategory::MouseClick, label, 0.0);
+                }
+                RecordedInputAction::MouseMoveRelative { .. }
+                | RecordedInputAction::MouseMoveAbsolute { .. } => {
+                    let label = format!("Rec move ({})", clip.name);
+                    self.emit_beat(BeatCategory::MouseMove, label, 0.0);
+                }
+                RecordedInputAction::MouseScroll { vertical_steps } => {
+                    let label = format!("Rec scroll {vertical_steps}");
+                    self.emit_beat(BeatCategory::MouseScroll, label, 0.0);
+                }
+                RecordedInputAction::KeyDown { key_code } => {
+                    let label = format!("Rec {}", key_code.display_label());
+                    self.emit_beat(BeatCategory::KeyAction, label, 0.0);
+                }
+                RecordedInputAction::MouseUp { .. } | RecordedInputAction::KeyUp { .. } => {}
+            }
+        }
     }
 
     fn simulate_type_text(&mut self, text: &str, keystroke_delay_ms: u64, jitter_ms: u64) {

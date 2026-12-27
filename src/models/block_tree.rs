@@ -360,6 +360,10 @@ fn collect_emitted_keys_for_kind(kind: &StatementKind, collected_keys: &mut Vec<
         StatementKind::KeyTap { key_code, .. }
         | StatementKind::KeyDown { key_code }
         | StatementKind::KeyUp { key_code } => push_unique_key(collected_keys, *key_code),
+        StatementKind::HoldInputAndClickAt {
+            hold_input: InputTrigger::Key(key_code),
+            ..
+        } => push_unique_key(collected_keys, *key_code),
         StatementKind::TypeText { text, .. } => collect_type_text_keys(text, collected_keys),
         _ => {}
     }
@@ -405,21 +409,37 @@ pub(crate) fn collect_emitted_buttons_in_slice(
     collected_buttons: &mut Vec<MouseButton>,
 ) {
     for block in statements {
-        let maybe_button = match &block.kind {
+        match &block.kind {
             StatementKind::MouseClick { mouse_button, .. }
             | StatementKind::MouseDown { mouse_button }
-            | StatementKind::MouseUp { mouse_button } => Some(*mouse_button),
-            StatementKind::MouseHoldWhilePressed { button, .. } => Some(*button),
-            _ => None,
-        };
-        if let Some(mouse_button) = maybe_button
-            && !collected_buttons.contains(&mouse_button)
-        {
-            collected_buttons.push(mouse_button);
+            | StatementKind::MouseUp { mouse_button }
+            | StatementKind::MouseClickAt { mouse_button, .. } => {
+                push_unique_button(collected_buttons, *mouse_button);
+            }
+            StatementKind::MouseHoldWhilePressed { button, .. } => {
+                push_unique_button(collected_buttons, *button);
+            }
+            StatementKind::HoldInputAndClickAt {
+                hold_input,
+                mouse_button,
+                ..
+            } => {
+                if let InputTrigger::Mouse(held_button) = hold_input {
+                    push_unique_button(collected_buttons, *held_button);
+                }
+                push_unique_button(collected_buttons, *mouse_button);
+            }
+            _ => {}
         }
         let (primary_children, secondary_children) = child_slices(&block.kind);
         collect_emitted_buttons_in_slice(primary_children, collected_buttons);
         collect_emitted_buttons_in_slice(secondary_children, collected_buttons);
+    }
+}
+
+fn push_unique_button(collected_buttons: &mut Vec<MouseButton>, mouse_button: MouseButton) {
+    if !collected_buttons.contains(&mouse_button) {
+        collected_buttons.push(mouse_button);
     }
 }
 
@@ -440,6 +460,24 @@ pub(crate) fn collect_custom_block_ids_in_slice(
         let (primary_children, secondary_children) = child_slices(&block.kind);
         collect_custom_block_ids_in_slice(primary_children, collected_ids);
         collect_custom_block_ids_in_slice(secondary_children, collected_ids);
+    }
+}
+
+pub(crate) fn collect_recording_ids_in_slice(
+    statements: &[StatementBlock],
+    collected_ids: &mut Vec<String>,
+) {
+    for block in statements {
+        if let StatementKind::PlayRecording { recording_id, .. } = &block.kind
+            && !collected_ids
+                .iter()
+                .any(|existing| existing == recording_id)
+        {
+            collected_ids.push(recording_id.clone());
+        }
+        let (primary_children, secondary_children) = child_slices(&block.kind);
+        collect_recording_ids_in_slice(primary_children, collected_ids);
+        collect_recording_ids_in_slice(secondary_children, collected_ids);
     }
 }
 

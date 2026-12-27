@@ -344,6 +344,14 @@ fn dispatch_ipc_request(
                     .map_err(|input_error| input_error.to_string()),
             )
         }
+        IpcRequest::MouseMoveAbsolute { x_px, y_px } => {
+            hooks.report_action_executed();
+            ack_or_error(
+                input_sink
+                    .mouse_move_absolute(x_px, y_px)
+                    .map_err(|input_error| input_error.to_string()),
+            )
+        }
         IpcRequest::MouseScroll { vertical_steps } => {
             hooks.report_action_executed();
             ack_or_error(

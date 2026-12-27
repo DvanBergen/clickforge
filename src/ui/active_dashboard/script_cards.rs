@@ -2,7 +2,7 @@ use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Sense, S
 
 use crate::models::{
     ScriptDocument, ScriptExecutionPhase, ScriptRuntimeStatus, TargetScope, ValidationReport,
-    inspect_script_validation_with_custom_blocks,
+    inspect_script_validation_with_libraries,
 };
 use crate::ui::active_dashboard::script_recipe::{
     paint_metadata_glyph_pill, render_script_recipe_strip,
@@ -166,8 +166,11 @@ fn render_script_status_card(
     view_model: &ActiveDashboardViewModel<'_>,
     emitted_actions: &mut Vec<ActiveDashboardAction>,
 ) {
-    let validation_report =
-        inspect_script_validation_with_custom_blocks(script, view_model.custom_blocks);
+    let validation_report = inspect_script_validation_with_libraries(
+        script,
+        view_model.custom_blocks,
+        view_model.recordings,
+    );
     let is_valid = validation_report.is_valid();
     let is_selected = view_model.selected_script_id == Some(script.id.as_str());
     let is_dirty = view_model.dirty_script_ids.contains(&script.id);

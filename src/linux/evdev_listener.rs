@@ -16,6 +16,7 @@ use tracing::{debug, error};
 
 use crate::linux::VIRTUAL_DEVICE_NAME;
 use crate::linux::evdev_keymap::evdev_to_trigger;
+use crate::linux::evdev_recorder::{InputRecorder, tap_evdev_batch};
 use crate::linux::trigger_interceptor::TriggerInterceptor;
 use crate::linux::uinput_injector::UinputInjector;
 use crate::models::runtime_contracts::TriggerInterceptSpec;
@@ -48,6 +49,7 @@ pub fn start_evdev_listener(
     shared_state: Arc<SharedPhysicalInputState>,
     trigger_interceptor: Arc<TriggerInterceptor>,
     uinput_injector: Option<Arc<UinputInjector>>,
+    input_recorder: Arc<InputRecorder>,
 ) -> (EvdevListenerStatus, Receiver<(InputTrigger, bool)>) {
     let (event_sender, event_receiver) = mpsc::sync_channel(INPUT_EVENT_CHANNEL_CAPACITY);
     let empty_existing_paths = HashSet::new();
@@ -79,6 +81,7 @@ pub fn start_evdev_listener(
                 self_window_active_flag,
                 shared_state,
                 trigger_interceptor,
+                input_recorder,
                 event_sender,
             );
         });
@@ -102,6 +105,7 @@ fn run_evdev_event_loop(
     self_window_active_flag: Arc<AtomicBool>,
     shared_state: Arc<SharedPhysicalInputState>,
     trigger_interceptor: Arc<TriggerInterceptor>,
+    input_recorder: Arc<InputRecorder>,
     event_sender: SyncSender<(InputTrigger, bool)>,
 ) {
     let mut active_intercept_spec: Option<TriggerInterceptSpec> = None;
@@ -144,14 +148,18 @@ fn run_evdev_event_loop(
             device_pool.try_grab_deferred_hotplugged_pointers(is_self_window_active);
         }
 
+        let poll_context = EvdevPollContext {
+            shared_state: &shared_state,
+            self_window_active_flag: &self_window_active_flag,
+            trigger_interceptor: &trigger_interceptor,
+            input_recorder: &input_recorder,
+            event_sender: &event_sender,
+        };
         let processed_any_event = poll_all_devices(
             &mut device_pool,
-            &shared_state,
-            &self_window_active_flag,
-            &trigger_interceptor,
+            &poll_context,
             &mut active_intercept_spec,
             &mut last_applied_generation,
-            &event_sender,
         );
 
         if processed_any_event {
@@ -271,14 +279,19 @@ fn engage_pointer_grab(
     }
 }
 
+struct EvdevPollContext<'loop_ref> {
+    shared_state: &'loop_ref SharedPhysicalInputState,
+    self_window_active_flag: &'loop_ref AtomicBool,
+    trigger_interceptor: &'loop_ref TriggerInterceptor,
+    input_recorder: &'loop_ref InputRecorder,
+    event_sender: &'loop_ref SyncSender<(InputTrigger, bool)>,
+}
+
 fn poll_all_devices(
     device_pool: &mut MonitoredDevicePool,
-    shared_state: &SharedPhysicalInputState,
-    self_window_active_flag: &AtomicBool,
-    trigger_interceptor: &TriggerInterceptor,
+    poll_context: &EvdevPollContext<'_>,
     active_intercept_spec: &mut Option<TriggerInterceptSpec>,
     last_applied_generation: &mut u64,
-    event_sender: &SyncSender<(InputTrigger, bool)>,
 ) -> bool {
     let mut processed_any_event = false;
     let mut disconnected_indices = Vec::new();
@@ -300,6 +313,7 @@ fn poll_all_devices(
             continue;
         }
         processed_any_event = true;
+        tap_evdev_batch(poll_context.input_recorder, &fetched_events);
 
         if monitored.is_grabbed
             && let Some(active_spec) = *active_intercept_spec
@@ -308,10 +322,10 @@ fn poll_all_devices(
                 &fetched_events,
                 active_spec,
                 device_pool.uinput_injector.as_deref(),
-                shared_state,
-                self_window_active_flag,
+                poll_context.shared_state,
+                poll_context.self_window_active_flag,
                 monitored,
-                event_sender,
+                poll_context.event_sender,
             ) {
                 forward_error_message = Some(forward_error);
                 break;
@@ -320,8 +334,8 @@ fn poll_all_devices(
             process_passive_batch(
                 &fetched_events,
                 &mut monitored.pressed_triggers,
-                shared_state,
-                event_sender,
+                poll_context.shared_state,
+                poll_context.event_sender,
             );
         }
     }
@@ -330,11 +344,17 @@ fn poll_all_devices(
         error!("Emergency ungrab after forwarding failure: {error_detail}");
         device_pool.release_all_grabs();
         *active_intercept_spec = None;
-        *last_applied_generation = trigger_interceptor.force_deactivate_on_error(error_detail);
+        *last_applied_generation = poll_context
+            .trigger_interceptor
+            .force_deactivate_on_error(error_detail);
     }
 
     if !disconnected_indices.is_empty() {
-        device_pool.disconnect_devices_at_indices(disconnected_indices, shared_state, event_sender);
+        device_pool.disconnect_devices_at_indices(
+            disconnected_indices,
+            poll_context.shared_state,
+            poll_context.event_sender,
+        );
     }
 
     processed_any_event

@@ -1,6 +1,7 @@
 mod blueprints;
 mod custom_blocks;
 mod history;
+mod recording_and_picker;
 mod script_lifecycle;
 
 use std::time::Instant;
@@ -8,7 +9,7 @@ use std::time::Instant;
 use egui::{Key, Modifiers, Popup};
 
 use crate::models::{
-    CoordinatorCommand, ScriptMode, TargetScope, inspect_script_validation_with_custom_blocks,
+    CoordinatorCommand, ScriptMode, TargetScope, inspect_script_validation_with_libraries,
 };
 use crate::ui::active_dashboard::ActiveDashboardAction;
 use crate::ui::app::{ClickForgeWorkbenchApp, WorkbenchTab};
@@ -434,6 +435,18 @@ impl ClickForgeWorkbenchApp {
                 BlockCanvasAction::ExportToRust => {
                     self.export_active_script_to_rust();
                 }
+                BlockCanvasAction::OpenRecorderModal => {
+                    self.open_recorder_modal();
+                }
+                BlockCanvasAction::StartPositionPick(block_id) => {
+                    self.screen_pick_state.begin_pick(block_id);
+                }
+                BlockCanvasAction::UnpackRecording {
+                    block_id,
+                    recording_id,
+                } => {
+                    self.unpack_recording_block_in_place(block_id, &recording_id);
+                }
                 BlockCanvasAction::EditCustomBlock(custom_block_id) => {
                     self.open_custom_block_modal_for_edit(&custom_block_id);
                 }
@@ -481,9 +494,10 @@ impl ClickForgeWorkbenchApp {
                         continue;
                     };
                     let script_snapshot = self.scripts[index].clone();
-                    let validation_report = inspect_script_validation_with_custom_blocks(
+                    let validation_report = inspect_script_validation_with_libraries(
                         &script_snapshot,
                         &self.custom_blocks,
+                        &self.recordings,
                     );
                     if !validation_report.is_valid() {
                         self.show_toast(

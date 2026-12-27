@@ -8,6 +8,7 @@ use crate::ui::block_node_renderer::geometry::{
     FULL_BLOCK_GEOMETRY, paint_close_icon, paint_duplicate_icon,
 };
 use crate::ui::block_node_renderer::{BlockNavigationSlots, BlockRenderMutation};
+use crate::ui::block_palette::{BlockDragPayload, BlockDragState};
 use crate::ui::theme::{
     CORNER_RADIUS_SM_PX, FONT_SIZE_SMALL_PX, font_family_semibold, palette, rich_semibold,
 };
@@ -225,6 +226,23 @@ pub(super) fn render_block_context_menu(
             ui.close();
         }
     }
+    if let StatementKind::MouseMoveTo { .. }
+    | StatementKind::MouseClickAt { .. }
+    | StatementKind::HoldInputAndClickAt { .. } = &block.kind
+        && add_menu_item(ui, "Pick Screen Position…", palette().text_primary, true)
+    {
+        mutations.push(BlockRenderMutation::StartPositionPick(block.id));
+        ui.close();
+    }
+    if let StatementKind::PlayRecording { recording_id, .. } = &block.kind
+        && add_menu_item(ui, "Unpack Recording Inline", palette().text_primary, true)
+    {
+        mutations.push(BlockRenderMutation::UnpackRecording {
+            block_id: block.id,
+            recording_id: recording_id.clone(),
+        });
+        ui.close();
+    }
     if add_menu_item(ui, "Save as Custom Tile...", palette().text_primary, true) {
         mutations.push(BlockRenderMutation::SaveBlockAsCustomTile(block.id));
         ui.close();
@@ -243,6 +261,123 @@ fn add_menu_item(ui: &mut Ui, label: &str, color: Color32, is_enabled: bool) -> 
         Button::new(rich_semibold(label, FONT_SIZE_SMALL_PX, color)).frame(false),
     )
     .clicked()
+}
+
+/// Starts dragging an existing canvas statement block and populates its floating ghost label.
+pub(super) fn start_existing_block_drag(
+    block: &StatementBlock,
+    custom_blocks: &[CustomBlockDefinition],
+    drag_state: &mut BlockDragState,
+) {
+    if let StatementKind::RunCustomBlock {
+        custom_block_id, ..
+    } = &block.kind
+        && let Some(definition) = lookup_custom_block(custom_blocks, custom_block_id)
+    {
+        let step_count = definition.total_block_count();
+        let step_word = if step_count == 1 { "step" } else { "steps" };
+        drag_state.start_custom_tile_drag(
+            BlockDragPayload::MoveExistingBlock(block.id),
+            format!("★ {}", definition.name),
+            format!("{step_count} {step_word}"),
+            definition.color,
+        );
+        return;
+    }
+
+    drag_state.start_drag(
+        BlockDragPayload::MoveExistingBlock(block.id),
+        block.kind.title(),
+        summarize_statement_for_ghost(&block.kind),
+        block.kind.category(),
+    );
+}
+
+/// Formats a concise one-line parameter summary for floating drag ghost cards.
+fn summarize_statement_for_ghost(statement_kind: &StatementKind) -> String {
+    match statement_kind {
+        StatementKind::IfThen { condition, .. }
+        | StatementKind::IfThenElse { condition, .. }
+        | StatementKind::WhileCondition { condition, .. } => condition.display_label(),
+        StatementKind::RepeatCount { repeat_count, .. } => format!("{repeat_count} times"),
+        StatementKind::BreakLoop => "Exit current loop".to_string(),
+        StatementKind::StopScript => "End script pass".to_string(),
+        StatementKind::DoNothing => "No action".to_string(),
+        StatementKind::MouseClick {
+            mouse_button,
+            hold_duration_ms,
+        } => format!("{} · {hold_duration_ms} ms", mouse_button.short_label()),
+        StatementKind::MouseDown { mouse_button } | StatementKind::MouseUp { mouse_button } => {
+            mouse_button.display_label().to_string()
+        }
+        StatementKind::MouseHoldWhilePressed {
+            button,
+            watch_input,
+        } => format!(
+            "{} while {}",
+            button.short_label(),
+            watch_input.display_label()
+        ),
+        StatementKind::MouseMoveRelative {
+            delta_x_px,
+            delta_y_px,
+        } => format!("X {delta_x_px}, Y {delta_y_px} px"),
+        StatementKind::MouseMoveTo { x_px, y_px } => format!("→ ({x_px}, {y_px})"),
+        StatementKind::MouseClickAt {
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => format!(
+            "{} at ({x_px}, {y_px}) · {hold_duration_ms} ms",
+            mouse_button.short_label()
+        ),
+        StatementKind::HoldInputAndClickAt {
+            hold_input,
+            mouse_button,
+            x_px,
+            y_px,
+            ..
+        } => format!(
+            "{} + {} at ({x_px}, {y_px})",
+            hold_input.display_label(),
+            mouse_button.short_label()
+        ),
+        StatementKind::PlayRecording {
+            cached_name,
+            speed_multiplier,
+            ..
+        } => format!("{cached_name} · {speed_multiplier:.2}×"),
+        StatementKind::MouseScroll { vertical_steps } => format!("{vertical_steps} steps"),
+        StatementKind::KeyTap {
+            key_code,
+            hold_duration_ms,
+        } => format!("{} · {hold_duration_ms} ms", key_code.display_label()),
+        StatementKind::KeyDown { key_code } | StatementKind::KeyUp { key_code } => {
+            key_code.display_label().to_string()
+        }
+        StatementKind::TypeText { text, .. } => format!("\"{text}\""),
+        StatementKind::WaitFixed { delay_ms } => format!("{delay_ms} ms"),
+        StatementKind::WaitRandomUniform {
+            min_delay_ms,
+            max_delay_ms,
+        } => format!("{min_delay_ms}..{max_delay_ms} ms"),
+        StatementKind::WaitRandomGaussian {
+            base_delay_ms,
+            min_offset_ms,
+            max_offset_ms,
+            ..
+        } => format!("{base_delay_ms} + G[{min_offset_ms:.0}..{max_offset_ms:.0}] ms"),
+        StatementKind::SetVariable {
+            variable_name,
+            value,
+        } => format!("{variable_name} = {value}"),
+        StatementKind::ChangeVariable {
+            variable_name,
+            delta_value,
+        } => format!("{variable_name} += {delta_value}"),
+        StatementKind::RunCustomBlock { cached_name, .. } => cached_name.clone(),
+    }
 }
 
 #[cfg(test)]

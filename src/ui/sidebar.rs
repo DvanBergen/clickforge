@@ -12,8 +12,8 @@ use egui::{
 };
 
 use crate::models::{
-    AppTheme, CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptExecutionPhase,
-    TargetScope,
+    AppTheme, CoordinatorSnapshot, CustomBlockDefinition, RecordedClip, ScriptDocument,
+    ScriptExecutionPhase, TargetScope,
 };
 use crate::storage::AppSettings;
 use crate::ui::app::WorkbenchTab;
@@ -150,6 +150,7 @@ pub struct SidebarViewModel<'frame> {
     pub scripts: &'frame [ScriptDocument],
     pub last_synced_scripts_by_id: &'frame HashMap<String, ScriptDocument>,
     pub custom_blocks: &'frame [CustomBlockDefinition],
+    pub recordings: &'frame [RecordedClip],
     pub selected_script_id: Option<&'frame str>,
     pub dirty_script_ids: &'frame HashSet<String>,
     pub snapshot: &'frame CoordinatorSnapshot,

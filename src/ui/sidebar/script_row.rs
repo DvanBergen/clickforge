@@ -4,7 +4,7 @@ use egui::{
 };
 
 use crate::models::{
-    ScriptDocument, ScriptExecutionPhase, TargetScope, inspect_script_validation_with_custom_blocks,
+    ScriptDocument, ScriptExecutionPhase, TargetScope, inspect_script_validation_with_libraries,
 };
 use crate::ui::active_dashboard::recipe_builder::build_script_recipe;
 use crate::ui::active_dashboard::resolve_effective_live_script;
@@ -63,8 +63,11 @@ pub(super) fn render_script_row(
 ) {
     let is_selected = view_model.selected_script_id == Some(script.id.as_str());
     let is_dirty = view_model.dirty_script_ids.contains(&script.id);
-    let validation_report =
-        inspect_script_validation_with_custom_blocks(script, view_model.custom_blocks);
+    let validation_report = inspect_script_validation_with_libraries(
+        script,
+        view_model.custom_blocks,
+        view_model.recordings,
+    );
     let is_valid = validation_report.is_valid();
     let live_synced_script = view_model.last_synced_scripts_by_id.get(&script.id);
     let effective_live_script = resolve_effective_live_script(script, live_synced_script, is_dirty);

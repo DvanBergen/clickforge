@@ -311,3 +311,136 @@ fn move_block_validates_target_slot_before_removal_and_rejects_noop_moves() {
     assert_eq!(program.statements[0].id, second_id);
     assert_eq!(program.statements[1].id, first_id);
 }
+
+#[test]
+fn position_and_recording_validation_enforces_bounds_and_kill_switch_safety() {
+    use clickforge_sdk::{RecordedInputAction, RecordedInputEvent};
+
+    use crate::models::{
+        RecordedClip, VisualProgram, inspect_script_validation_with_libraries,
+        validate_script_with_libraries,
+    };
+
+    let mut script = ScriptDocument::new_blank(
+        "Pos & Rec Check",
+        TargetScope::Global,
+        ScriptMode::VisualBlocks,
+    );
+    script.kill_switch_key = Some(KeyCode::F12);
+    script.visual_program = VisualProgram::new(TriggerBlock::OnInputPressed {
+        trigger_input: InputTrigger::Key(KeyCode::F5),
+        additional_held_inputs: Vec::new(),
+    });
+    script
+        .visual_program
+        .append_root_block(StatementKind::MouseMoveTo {
+            x_px: 40_000,
+            y_px: 100,
+        });
+    let bad_coord_report = inspect_script_validation_with_libraries(&script, &[], &[]);
+    assert!(bad_coord_report.has_issue(ValidationIssueCode::InvalidScreenPosition));
+
+    script.visual_program.statements.clear();
+    script
+        .visual_program
+        .append_root_block(StatementKind::HoldInputAndClickAt {
+            hold_input: InputTrigger::Key(KeyCode::F12),
+            mouse_button: MouseButton::Left,
+            x_px: 500,
+            y_px: 400,
+            hold_duration_ms: 15,
+        });
+    let hold_collision_report = inspect_script_validation_with_libraries(&script, &[], &[]);
+    assert!(hold_collision_report.has_issue(ValidationIssueCode::KillSwitchCollidesWithEmittedKey));
+
+    script.visual_program.statements.clear();
+    script
+        .visual_program
+        .append_root_block(StatementKind::PlayRecording {
+            recording_id: "rec-missing".to_string(),
+            cached_name: "Ghost".to_string(),
+            speed_multiplier: 0.01,
+            event_count: 1,
+            duration_ms: 10,
+        });
+    let missing_and_speed = inspect_script_validation_with_libraries(&script, &[], &[]);
+    assert!(missing_and_speed.has_issue(ValidationIssueCode::MissingRecording));
+    assert!(missing_and_speed.has_issue(ValidationIssueCode::InvalidPlaybackSpeed));
+
+    let colliding_clip = RecordedClip::from_events(
+        "Kill Collision",
+        "",
+        vec![
+            RecordedInputEvent {
+                at_us: 0,
+                action: RecordedInputAction::KeyDown {
+                    key_code: KeyCode::F12,
+                },
+            },
+            RecordedInputEvent {
+                at_us: 10_000,
+                action: RecordedInputAction::KeyUp {
+                    key_code: KeyCode::F12,
+                },
+            },
+        ],
+    );
+    script.visual_program.statements.clear();
+    script
+        .visual_program
+        .append_root_block(colliding_clip.to_statement_kind());
+    let rec_collision = inspect_script_validation_with_libraries(
+        &script,
+        &[],
+        std::slice::from_ref(&colliding_clip),
+    );
+    assert!(rec_collision.has_issue(ValidationIssueCode::KillSwitchCollision));
+
+    // Also confirm PlayRecording inside a custom tile enforces Kill-Switch collision and missing clip checks.
+    let mut tile_with_recording = CustomBlockDefinition::from_statements(
+        "Recorded Tile",
+        "Plays recorded clip",
+        CustomBlockColor::Coral,
+        vec![StatementBlock {
+            id: BlockId(1),
+            kind: colliding_clip.to_statement_kind(),
+        }],
+    );
+    tile_with_recording.id = "tile-recorded".to_string();
+    script.visual_program.statements.clear();
+    script
+        .visual_program
+        .append_root_block(StatementKind::RunCustomBlock {
+            custom_block_id: tile_with_recording.id.clone(),
+            cached_name: tile_with_recording.name.clone(),
+        });
+    let tile_missing_rec = inspect_script_validation_with_libraries(
+        &script,
+        std::slice::from_ref(&tile_with_recording),
+        &[],
+    );
+    assert!(tile_missing_rec.has_issue(ValidationIssueCode::MissingRecording));
+    let tile_kill_collision = inspect_script_validation_with_libraries(
+        &script,
+        std::slice::from_ref(&tile_with_recording),
+        std::slice::from_ref(&colliding_clip),
+    );
+    assert!(tile_kill_collision.has_issue(ValidationIssueCode::KillSwitchCollision));
+
+    let safe_clip = RecordedClip::from_events(
+        "Safe Clip",
+        "",
+        vec![RecordedInputEvent {
+            at_us: 0,
+            action: RecordedInputAction::MouseMoveRelative {
+                delta_x_px: 4,
+                delta_y_px: -2,
+            },
+        }],
+    );
+    script.visual_program.statements.clear();
+    script
+        .visual_program
+        .append_root_block(safe_clip.to_statement_kind());
+    assert!(validate_script_with_libraries(&script, &[], &[safe_clip]).is_ok());
+}

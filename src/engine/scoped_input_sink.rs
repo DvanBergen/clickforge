@@ -175,6 +175,10 @@ impl InputSink for ScopedInputSink {
         self.inner_sink.mouse_move_relative(delta_x_px, delta_y_px)
     }
 
+    fn mouse_move_absolute(&self, x_px: i32, y_px: i32) -> Result<(), InputError> {
+        self.inner_sink.mouse_move_absolute(x_px, y_px)
+    }
+
     fn mouse_scroll(&self, vertical_steps: i32) -> Result<(), InputError> {
         self.inner_sink.mouse_scroll(vertical_steps)
     }
@@ -267,6 +271,7 @@ mod tests {
     enum SinkOp {
         MouseDown(MouseButton),
         MouseUp(MouseButton),
+        MouseMoveAbsolute(i32, i32),
         KeyDown(KeyCode),
         KeyUp(KeyCode),
         GlobalReleaseAll,
@@ -306,6 +311,12 @@ mod tests {
         ) -> Result<(), InputError> {
             Ok(())
         }
+        fn mouse_move_absolute(&self, x_px: i32, y_px: i32) -> Result<(), InputError> {
+            if let Ok(mut guard) = self.operations.lock() {
+                guard.push(SinkOp::MouseMoveAbsolute(x_px, y_px));
+            }
+            Ok(())
+        }
         fn mouse_scroll(&self, _vertical_steps: i32) -> Result<(), InputError> {
             Ok(())
         }
@@ -340,6 +351,7 @@ mod tests {
         worker_alpha.key_down(KeyCode::W)?;
         worker_alpha.key_down(KeyCode::LeftShift)?;
         worker_alpha.mouse_down(MouseButton::Left)?;
+        worker_alpha.mouse_move_absolute(1280, 720)?;
 
         worker_beta.key_down(KeyCode::E)?;
         worker_beta.key_down(KeyCode::LeftShift)?;
@@ -347,6 +359,7 @@ mod tests {
         // Stopping worker_beta releases E only; W, Left Mouse, and shared LeftShift stay held.
         worker_beta.release_all_pressed()?;
         let ops_after_beta_stop = base_sink.snapshot();
+        assert!(ops_after_beta_stop.contains(&SinkOp::MouseMoveAbsolute(1280, 720)));
         assert!(!ops_after_beta_stop.contains(&SinkOp::GlobalReleaseAll));
         assert!(ops_after_beta_stop.contains(&SinkOp::KeyUp(KeyCode::E)));
         assert!(!ops_after_beta_stop.contains(&SinkOp::KeyUp(KeyCode::W)));

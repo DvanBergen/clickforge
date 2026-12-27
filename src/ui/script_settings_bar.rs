@@ -8,8 +8,8 @@ use egui::{
 
 use crate::models::validation::MAX_SCRIPT_NAME_CHARS;
 use crate::models::{
-    CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptMode, ValidationReport,
-    inspect_script_validation_with_custom_blocks,
+    CoordinatorSnapshot, CustomBlockDefinition, RecordedClip, ScriptDocument, ScriptMode,
+    ValidationReport, inspect_script_validation_with_libraries,
 };
 use crate::ui::theme::{
     CORNER_RADIUS_PILL_PX, CORNER_RADIUS_SM_PX, FONT_SIZE_BODY_PX, FONT_SIZE_SMALL_PX,
@@ -50,6 +50,7 @@ pub enum KeyCaptureTarget {
 /// Read-only context projection passed into `render_script_settings_bar`.
 pub struct ScriptSettingsBarState<'frame> {
     pub custom_blocks: &'frame [CustomBlockDefinition],
+    pub recordings: &'frame [RecordedClip],
     pub last_synced_script: Option<&'frame ScriptDocument>,
     pub is_dirty: bool,
     pub is_export_confirm_pending: bool,
@@ -87,8 +88,11 @@ pub fn render_script_settings_bar(
         return;
     };
 
-    let validation_report =
-        inspect_script_validation_with_custom_blocks(script, bar_state.custom_blocks);
+    let validation_report = inspect_script_validation_with_libraries(
+        script,
+        bar_state.custom_blocks,
+        bar_state.recordings,
+    );
     let is_valid = validation_report.is_valid();
     let snapshot = bar_state.snapshot;
     let has_unsaved_live_draft = script.is_enabled && bar_state.is_dirty;

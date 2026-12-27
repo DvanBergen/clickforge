@@ -11,9 +11,11 @@ const MAX_CUSTOM_TILE_SLUG_CHARS: usize = 32;
 
 #[derive(Default)]
 pub(super) struct ProgramFeatureFlags {
+    pub(super) uses_input_trigger: bool,
     pub(super) uses_mouse_button: bool,
     pub(super) uses_key_code: bool,
     pub(super) uses_gaussian_range: bool,
+    pub(super) uses_recorded_events: bool,
     pub(super) uses_variables: bool,
     pub(super) mutates_variables: bool,
     pub(super) uses_random_chance: bool,
@@ -249,10 +251,21 @@ fn inspect_statement_slice_features(
             }
             StatementKind::MouseClick { .. }
             | StatementKind::MouseDown { .. }
-            | StatementKind::MouseUp { .. } => flags.uses_mouse_button = true,
+            | StatementKind::MouseUp { .. }
+            | StatementKind::MouseClickAt { .. } => flags.uses_mouse_button = true,
             StatementKind::MouseHoldWhilePressed { watch_input, .. } => {
                 flags.uses_mouse_button = true;
                 record_trigger_feature(*watch_input, flags);
+            }
+            StatementKind::HoldInputAndClickAt { hold_input, .. } => {
+                flags.uses_input_trigger = true;
+                flags.uses_mouse_button = true;
+                record_trigger_feature(*hold_input, flags);
+            }
+            StatementKind::PlayRecording { .. } => {
+                flags.uses_recorded_events = true;
+                flags.uses_mouse_button = true;
+                flags.uses_key_code = true;
             }
             StatementKind::KeyTap { .. }
             | StatementKind::KeyDown { .. }
@@ -266,6 +279,7 @@ fn inspect_statement_slice_features(
             | StatementKind::StopScript
             | StatementKind::DoNothing
             | StatementKind::MouseMoveRelative { .. }
+            | StatementKind::MouseMoveTo { .. }
             | StatementKind::MouseScroll { .. }
             | StatementKind::TypeText { .. }
             | StatementKind::WaitFixed { .. }
@@ -315,7 +329,10 @@ pub(super) fn slice_contains_wait_action(
     statements.iter().any(|block| match &block.kind {
         StatementKind::WaitFixed { .. }
         | StatementKind::WaitRandomUniform { .. }
-        | StatementKind::WaitRandomGaussian { .. } => true,
+        | StatementKind::WaitRandomGaussian { .. }
+        | StatementKind::MouseClickAt { .. }
+        | StatementKind::HoldInputAndClickAt { .. }
+        | StatementKind::PlayRecording { .. } => true,
         StatementKind::IfThen { then_blocks, .. } => {
             slice_contains_wait_action(then_blocks, custom_plan, call_depth)
         }

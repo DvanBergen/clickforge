@@ -1,4 +1,4 @@
-use clickforge_sdk::KeyCode;
+use clickforge_sdk::{InputTrigger, KeyCode, MouseButton};
 
 use crate::models::{
     BlockCategory, CustomBlockColor, ScriptDocument, ScriptMode, StatementKind, TargetScope,
@@ -219,4 +219,69 @@ fn all_curated_visual_blueprints_render_bounded_non_empty_recipes() {
             blueprint.id
         );
     }
+}
+
+#[test]
+fn position_and_recording_statements_build_expected_recipe_pills() {
+    let mut script =
+        ScriptDocument::new_blank("Pos & Rec", TargetScope::Global, ScriptMode::VisualBlocks);
+    script
+        .visual_program
+        .append_root_block(StatementKind::MouseMoveTo {
+            x_px: 100,
+            y_px: 200,
+        });
+    script
+        .visual_program
+        .append_root_block(StatementKind::MouseClickAt {
+            mouse_button: MouseButton::Left,
+            x_px: 300,
+            y_px: 400,
+            hold_duration_ms: 12,
+        });
+    script
+        .visual_program
+        .append_root_block(StatementKind::HoldInputAndClickAt {
+            hold_input: InputTrigger::Key(KeyCode::LeftShift),
+            mouse_button: MouseButton::Right,
+            x_px: 500,
+            y_px: 600,
+            hold_duration_ms: 15,
+        });
+    script
+        .visual_program
+        .append_root_block(StatementKind::PlayRecording {
+            recording_id: "rec-1".to_string(),
+            cached_name: "Craft Loop".to_string(),
+            speed_multiplier: 1.0,
+            event_count: 14,
+            duration_ms: 850,
+        });
+
+    let summary = build_script_recipe(&script, &[]);
+    assert_eq!(summary.pills.len(), MAX_RECIPE_PILLS);
+    assert_pill(
+        &summary.pills[1],
+        BlockCategory::Action,
+        GlyphKind::TargetCrosshair,
+        "Move (100,200)",
+    );
+    assert_pill(
+        &summary.pills[2],
+        BlockCategory::Action,
+        GlyphKind::MouseClick,
+        "Click LMB (300,400)",
+    );
+    assert_pill(
+        &summary.pills[3],
+        BlockCategory::Action,
+        GlyphKind::MouseHold,
+        "Hold+RMB (500,600)",
+    );
+    assert_pill(
+        &summary.pills[4],
+        BlockCategory::Action,
+        GlyphKind::PlayTriangle,
+        "Rec: Craft Loop",
+    );
 }

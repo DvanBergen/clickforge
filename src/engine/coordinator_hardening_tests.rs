@@ -181,6 +181,7 @@ fn telemetry_flood_never_drops_worker_exit_and_stop_script_clears_phase() {
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![script.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: Arc::new(DetailedMockSink::default()),
         physical_input: Arc::new(SimplePhysicalInput::default()),
         trigger_intercept: Arc::new(DropCapableIntercept::default()),
@@ -242,6 +243,7 @@ fn stopping_one_worker_does_not_release_another_workers_held_keys() -> Result<()
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![holder_alpha.clone(), holder_beta.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: Arc::clone(&sink) as Arc<dyn InputSink>,
         physical_input: Arc::new(SimplePhysicalInput::default()),
         trigger_intercept: Arc::new(DropCapableIntercept::default()),
@@ -297,6 +299,7 @@ fn intercept_conflict_warns_once_and_unexpected_drop_is_reconciled() {
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![left_script, right_script],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: Arc::new(DetailedMockSink::default()),
         physical_input: Arc::new(SimplePhysicalInput::default()),
         trigger_intercept: Arc::clone(&intercept) as Arc<dyn TriggerInterceptControl>,
@@ -369,6 +372,7 @@ fn self_window_pauses_global_scripts_blocks_arm_toggle_and_capture_ignores_queue
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![global_script.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: Arc::clone(&sink) as Arc<dyn InputSink>,
         physical_input: Arc::clone(&physical) as Arc<dyn PhysicalInputReader>,
         trigger_intercept: Arc::new(DropCapableIntercept::default()),
@@ -454,6 +458,7 @@ fn disabled_rust_compile_error_persists_and_unsaved_check_preserves_running_work
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![broken_disabled.clone(), live_running.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: Arc::new(DetailedMockSink::default()),
         physical_input: Arc::new(SimplePhysicalInput::default()),
         trigger_intercept: Arc::new(DropCapableIntercept::default()),

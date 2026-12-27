@@ -5,6 +5,7 @@ use egui::ViewportCommand;
 
 use crate::models::{CoordinatorCommand, ScriptExecutionPhase, TrayUiEvent};
 use crate::ui::app::ClickForgeWorkbenchApp;
+use crate::ui::recorder_modal::RecorderPhase;
 
 const ACTIVE_REPAINT_INTERVAL_MS: u64 = 50;
 const SELF_ACTIVE_REPAINT_INTERVAL_MS: u64 = 100;
@@ -100,6 +101,11 @@ impl ClickForgeWorkbenchApp {
         } else if has_active_execution
             || self.active_key_capture.is_some()
             || self.block_drag_state.active_drag.is_some()
+            || self.screen_pick_state.is_active()
+            || matches!(
+                self.recorder_modal_state.phase,
+                RecorderPhase::Recording | RecorderPhase::Countdown { .. }
+            )
         {
             ACTIVE_REPAINT_INTERVAL_MS
         } else if self.self_window_active_flag.load(Ordering::Acquire) {

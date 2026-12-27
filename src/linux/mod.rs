@@ -1,8 +1,11 @@
 pub mod evdev_keymap;
 pub mod evdev_listener;
+pub mod evdev_recorder;
 pub mod niri_ipc;
 pub mod process_scanner;
+pub mod screen_picker;
 pub mod trigger_interceptor;
+pub mod uinput_abs_pointer;
 pub mod uinput_injector;
 pub mod window_watcher;
 
@@ -22,7 +25,13 @@ pub use evdev_keymap::{
     all_virtual_device_keys, evdev_to_key_code, evdev_to_mouse_button, evdev_to_trigger,
     key_code_to_evdev, mouse_button_to_evdev, trigger_to_evdev,
 };
+pub use evdev_recorder::{InputRecorder, RecordingStopReason};
 pub use process_scanner::{MAX_PROCESS_SCAN_ENTRIES, scan_running_processes};
+pub use screen_picker::{
+    ScreenBounds, detect_screen_bounds, is_slurp_available, pick_position_with_slurp,
+    query_live_cursor_position,
+};
+pub use uinput_abs_pointer::VIRTUAL_ABS_POINTER_NAME;
 pub use window_watcher::WindowWatcher;
 
 use evdev_listener::SharedPhysicalInputState;
@@ -37,6 +46,7 @@ pub struct LinuxRuntimeHandles {
     pub input_sink: Arc<dyn InputSink>,
     pub physical_input: Arc<dyn PhysicalInputReader>,
     pub trigger_intercept: Arc<dyn TriggerInterceptControl>,
+    pub input_recorder: Arc<InputRecorder>,
     pub input_status: InputSubsystemStatus,
     pub window_watcher: Arc<WindowWatcher>,
     pub input_event_receiver: Receiver<(InputTrigger, bool)>,
@@ -61,6 +71,7 @@ pub fn create_linux_runtime_with_self_guard(
         Arc::clone(&shutdown_flag),
     ));
     let shared_physical_state = Arc::new(SharedPhysicalInputState::new());
+    let input_recorder = Arc::new(InputRecorder::new());
 
     let (listener_status, input_event_receiver) = evdev_listener::start_evdev_listener(
         Arc::clone(&shutdown_flag),
@@ -68,6 +79,7 @@ pub fn create_linux_runtime_with_self_guard(
         Arc::clone(&shared_physical_state),
         Arc::clone(&trigger_interceptor),
         uinput_for_forwarding,
+        Arc::clone(&input_recorder),
     );
 
     let (window_watcher, focus_event_receiver) = WindowWatcher::start(Arc::clone(&shutdown_flag));
@@ -93,6 +105,7 @@ pub fn create_linux_runtime_with_self_guard(
         input_sink,
         physical_input: shared_physical_state,
         trigger_intercept: trigger_interceptor,
+        input_recorder,
         input_status,
         window_watcher,
         input_event_receiver,

@@ -29,6 +29,10 @@ pub enum IpcRequest {
         delta_x_px: i32,
         delta_y_px: i32,
     },
+    MouseMoveAbsolute {
+        x_px: i32,
+        y_px: i32,
+    },
     MouseScroll {
         vertical_steps: i32,
     },

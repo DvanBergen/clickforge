@@ -13,9 +13,9 @@ use egui::{
 
 use super::rhythm_simulator::{
     BeatCategory, RhythmSimulationTimeline, SIMULATION_WINDOW_MS, SimulatedBeatEvent,
-    compute_program_signature, simulate_rhythm,
+    compute_program_signature_with_recordings, simulate_rhythm_with_recordings,
 };
-use crate::models::{BlockCategory, CustomBlockDefinition, VisualProgram};
+use crate::models::{BlockCategory, CustomBlockDefinition, RecordedClip, VisualProgram};
 use crate::ui::theme::{
     CORNER_RADIUS_SM_PX, CardTone, FONT_SIZE_SMALL_PX, build_card_frame, paint_card_top_highlight,
     palette, rich_mono, rich_semibold, with_alpha,
@@ -66,6 +66,7 @@ pub(super) fn render_rhythm_preview(
     script_id: &str,
     program: &VisualProgram,
     custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
 ) {
     let controls_id = Id::unique(("rhythm_preview_controls", script_id));
     let cache_id = Id::unique(("rhythm_preview_timeline", script_id));
@@ -77,7 +78,14 @@ pub(super) fn render_rhythm_preview(
             seed: DEFAULT_SIMULATION_SEED,
             playback_origin_seconds: 0.0,
         });
-    let cached = load_cached_timeline(ui, cache_id, controls.seed, program, custom_blocks);
+    let cached = load_cached_timeline(
+        ui,
+        cache_id,
+        controls.seed,
+        program,
+        custom_blocks,
+        recordings,
+    );
     let timeline = &cached.timeline;
 
     let card = build_card_frame(CardTone::Resting)
@@ -107,8 +115,9 @@ fn load_cached_timeline(
     seed: u64,
     program: &VisualProgram,
     custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
 ) -> Arc<CachedTimeline> {
-    let signature = compute_program_signature(program, custom_blocks);
+    let signature = compute_program_signature_with_recordings(program, custom_blocks, recordings);
     let existing_entry = ui.data(|data| data.get_temp::<Arc<CachedTimeline>>(cache_id));
     if let Some(entry) =
         existing_entry.filter(|entry| entry.signature == signature && entry.seed == seed)
@@ -118,7 +127,7 @@ fn load_cached_timeline(
     let fresh_entry = Arc::new(CachedTimeline {
         signature,
         seed,
-        timeline: simulate_rhythm(program, custom_blocks, seed),
+        timeline: simulate_rhythm_with_recordings(program, custom_blocks, recordings, seed),
     });
     ui.data_mut(|data| data.insert_temp(cache_id, Arc::clone(&fresh_entry)));
     fresh_entry

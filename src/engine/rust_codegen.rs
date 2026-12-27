@@ -1,5 +1,6 @@
 mod expressions;
 mod plan;
+mod recording_emit;
 
 use crate::engine::rust_codegen::expressions::{
     emit_gaussian_wait_lines, format_chord_pressed_expr, format_condition_expr, format_f64_literal,
@@ -9,9 +10,12 @@ use crate::engine::rust_codegen::plan::{
     CustomCodegenPlan, ProgramFeatureFlags, ResolvedCustomTile, inspect_program_features,
     slice_contains_wait_action, slice_ends_with_terminator,
 };
+use crate::engine::rust_codegen::recording_emit::{
+    emit_hold_input_and_click_at, emit_play_recording,
+};
 use crate::models::{
-    CustomBlockDefinition, ScriptDocument, StatementBlock, StatementKind, TriggerBlock,
-    VisualProgram,
+    CustomBlockDefinition, RecordedClip, ScriptDocument, StatementBlock, StatementKind,
+    TriggerBlock, VisualProgram,
 };
 
 const IDLE_POLL_DELAY_MS: u64 = 4;
@@ -66,13 +70,22 @@ impl ControlFlowContext {
 
 /// Translates any Visual Block script into compiling native Rust using `clickforge_sdk`.
 pub fn generate_rust_source_from_script(script: &ScriptDocument) -> String {
-    generate_rust_source_with_custom_blocks(script, &[])
+    generate_rust_source_with_libraries(script, &[], &[])
 }
 
 /// Translates a Visual Block script and its referenced custom tiles into compiling native Rust.
 pub fn generate_rust_source_with_custom_blocks(
     script: &ScriptDocument,
     custom_blocks: &[CustomBlockDefinition],
+) -> String {
+    generate_rust_source_with_libraries(script, custom_blocks, &[])
+}
+
+/// Translates a Visual Block script, custom tiles, and recordings into standalone compiling Rust.
+pub fn generate_rust_source_with_libraries(
+    script: &ScriptDocument,
+    custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
 ) -> String {
     let program = &script.visual_program;
     let custom_plan = CustomCodegenPlan::build(program, custom_blocks);
@@ -100,7 +113,7 @@ pub fn generate_rust_source_with_custom_blocks(
         ));
     }
 
-    emit_trigger_body(program, &custom_plan, &mut output_lines);
+    emit_trigger_body(program, &custom_plan, recordings, &mut output_lines);
 
     output_lines.push("    Ok(())".to_string());
     output_lines.push("}".to_string());
@@ -118,7 +131,7 @@ pub fn generate_rust_source_with_custom_blocks(
 
     for resolved_tile in &custom_plan.ordered_tiles {
         output_lines.push(String::new());
-        emit_custom_tile_helper(resolved_tile, &custom_plan, &mut output_lines);
+        emit_custom_tile_helper(resolved_tile, &custom_plan, recordings, &mut output_lines);
     }
 
     output_lines.join("\n")
@@ -127,6 +140,7 @@ pub fn generate_rust_source_with_custom_blocks(
 fn emit_custom_tile_helper(
     resolved_tile: &ResolvedCustomTile<'_>,
     custom_plan: &CustomCodegenPlan<'_>,
+    recordings: &[RecordedClip],
     output_lines: &mut Vec<String>,
 ) {
     let (parameter_suffix, binding_mode) = if resolved_tile.mutates_variables {
@@ -161,6 +175,7 @@ fn emit_custom_tile_helper(
         &resolved_tile.definition.statements,
         1,
         custom_plan,
+        recordings,
         binding_mode,
         ControlFlowContext::CustomTileRoot { returns_tile_flow },
         output_lines,
@@ -186,11 +201,18 @@ fn emit_imports(feature_flags: &ProgramFeatureFlags, output_lines: &mut Vec<Stri
     if feature_flags.uses_gaussian_range {
         sdk_items.push("GaussianRangeMs");
     }
+    if feature_flags.uses_input_trigger {
+        sdk_items.push("InputTrigger");
+    }
     if feature_flags.uses_key_code {
         sdk_items.push("KeyCode");
     }
     if feature_flags.uses_mouse_button {
         sdk_items.push("MouseButton");
+    }
+    if feature_flags.uses_recorded_events {
+        sdk_items.push("RecordedInputAction");
+        sdk_items.push("RecordedInputEvent");
     }
     sdk_items.push("ScriptContext");
     sdk_items.push("ScriptResult");
@@ -204,6 +226,7 @@ fn emit_imports(feature_flags: &ProgramFeatureFlags, output_lines: &mut Vec<Stri
 fn emit_trigger_body(
     program: &VisualProgram,
     custom_plan: &CustomCodegenPlan<'_>,
+    recordings: &[RecordedClip],
     output_lines: &mut Vec<String>,
 ) {
     let body_has_wait = slice_contains_wait_action(&program.statements, custom_plan, 0);
@@ -220,6 +243,7 @@ fn emit_trigger_body(
                 &program.statements,
                 3,
                 custom_plan,
+                recordings,
                 VariableBindingMode::Owned,
                 ControlFlowContext::TriggerWhileHeld,
                 output_lines,
@@ -256,6 +280,7 @@ fn emit_trigger_body(
                 &program.statements,
                 3,
                 custom_plan,
+                recordings,
                 VariableBindingMode::Owned,
                 ControlFlowContext::TriggerOnToggle,
                 output_lines,
@@ -288,6 +313,7 @@ fn emit_trigger_body(
                 &program.statements,
                 3,
                 custom_plan,
+                recordings,
                 VariableBindingMode::Owned,
                 ControlFlowContext::TriggerOnPressed,
                 output_lines,
@@ -306,6 +332,7 @@ fn emit_trigger_body(
                 &program.statements,
                 2,
                 custom_plan,
+                recordings,
                 VariableBindingMode::Owned,
                 ControlFlowContext::TriggerLoopWhileActive,
                 output_lines,
@@ -325,6 +352,7 @@ fn emit_statement_slice(
     statements: &[StatementBlock],
     indent_level: usize,
     custom_plan: &CustomCodegenPlan<'_>,
+    recordings: &[RecordedClip],
     binding_mode: VariableBindingMode,
     control_flow: ControlFlowContext,
     output_lines: &mut Vec<String>,
@@ -334,6 +362,7 @@ fn emit_statement_slice(
             &block.kind,
             indent_level,
             custom_plan,
+            recordings,
             binding_mode,
             control_flow,
             output_lines,
@@ -345,6 +374,7 @@ fn emit_single_statement(
     kind: &StatementKind,
     indent_level: usize,
     custom_plan: &CustomCodegenPlan<'_>,
+    recordings: &[RecordedClip],
     binding_mode: VariableBindingMode,
     control_flow: ControlFlowContext,
     output_lines: &mut Vec<String>,
@@ -361,6 +391,7 @@ fn emit_single_statement(
                 then_blocks,
                 indent_level.saturating_add(1),
                 custom_plan,
+                recordings,
                 binding_mode,
                 control_flow,
                 output_lines,
@@ -378,6 +409,7 @@ fn emit_single_statement(
                 then_blocks,
                 indent_level.saturating_add(1),
                 custom_plan,
+                recordings,
                 binding_mode,
                 control_flow,
                 output_lines,
@@ -387,6 +419,7 @@ fn emit_single_statement(
                 else_blocks,
                 indent_level.saturating_add(1),
                 custom_plan,
+                recordings,
                 binding_mode,
                 control_flow,
                 output_lines,
@@ -405,6 +438,7 @@ fn emit_single_statement(
                 body_blocks,
                 indent_level.saturating_add(1),
                 custom_plan,
+                recordings,
                 binding_mode,
                 control_flow.into_inner_loop(),
                 output_lines,
@@ -438,6 +472,7 @@ fn emit_single_statement(
                 body_blocks,
                 indent_level.saturating_add(1),
                 custom_plan,
+                recordings,
                 binding_mode,
                 control_flow.into_inner_loop(),
                 output_lines,
@@ -492,6 +527,45 @@ fn emit_single_statement(
         } => output_lines.push(format!(
             "{prefix}script_context.mouse_move_relative({delta_x_px}, {delta_y_px})?;"
         )),
+        StatementKind::MouseMoveTo { x_px, y_px } => output_lines.push(format!(
+            "{prefix}script_context.mouse_move_absolute({x_px}, {y_px})?;"
+        )),
+        StatementKind::MouseClickAt {
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => output_lines.push(format!(
+            "{prefix}script_context.mouse_click_at(MouseButton::{mouse_button:?}, {x_px}, {y_px}, {hold_duration_ms})?;"
+        )),
+        StatementKind::HoldInputAndClickAt {
+            hold_input,
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => emit_hold_input_and_click_at(
+            &prefix,
+            *hold_input,
+            *mouse_button,
+            *x_px,
+            *y_px,
+            *hold_duration_ms,
+            output_lines,
+        ),
+        StatementKind::PlayRecording {
+            recording_id,
+            cached_name,
+            speed_multiplier,
+            ..
+        } => emit_play_recording(
+            &prefix,
+            recording_id,
+            cached_name,
+            *speed_multiplier,
+            recordings,
+            output_lines,
+        ),
         StatementKind::MouseScroll { vertical_steps } => output_lines.push(format!(
             "{prefix}script_context.mouse_scroll({vertical_steps})?;"
         )),

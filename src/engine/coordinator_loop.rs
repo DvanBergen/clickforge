@@ -16,12 +16,13 @@ use crate::engine::rust_compiler::compute_text_hash;
 use crate::engine::rust_script_runner::default_script_build_cache_dir;
 use crate::engine::worker_supervisor::{
     RustWorkerLaunchOutcome, ScriptWorkerSupervisor, WorkerLifecycleEvent, WorkerTelemetryEvent,
-    compute_custom_blocks_hash, compute_script_revision_hash,
+    compute_custom_blocks_hash, compute_recordings_hash, compute_script_revision_hash,
 };
 use crate::models::{
     ActiveWindowSnapshot, CompileResultSnapshot, CoordinatorCommand, CoordinatorSnapshot,
-    CustomBlockDefinition, InputSink, PhysicalInputReader, ScriptDocument, ScriptExecutionPhase,
-    ScriptMode, TelemetryLevel, TriggerInterceptSpec, validate_script_with_custom_blocks,
+    CustomBlockDefinition, InputSink, PhysicalInputReader, RecordedClip, ScriptDocument,
+    ScriptExecutionPhase, ScriptMode, TelemetryLevel, TriggerInterceptSpec,
+    validate_script_with_libraries,
 };
 
 const MAX_WORKER_TELEMETRY_QUEUE_CAPACITY: usize = 512;
@@ -32,6 +33,8 @@ pub(crate) struct CoordinatorLoop {
     scripts: Vec<ScriptDocument>,
     custom_blocks: Arc<Vec<CustomBlockDefinition>>,
     custom_blocks_hash: u64,
+    recordings: Arc<Vec<RecordedClip>>,
+    recordings_hash: u64,
     arm_toggle_by_id: HashMap<String, bool>,
     self_stopped_revision_by_id: HashMap<String, u64>,
     polled_arm_key_state: HashMap<KeyCode, bool>,
@@ -80,10 +83,13 @@ impl CoordinatorLoop {
         let intercept_coordinator = InterceptCoordinator::new(config.trigger_intercept);
 
         let initial_custom_blocks_hash = compute_custom_blocks_hash(&config.initial_custom_blocks);
+        let initial_recordings_hash = compute_recordings_hash(&config.initial_recordings);
         let mut coordinator = Self {
             scripts: Vec::new(),
             custom_blocks: Arc::new(config.initial_custom_blocks),
             custom_blocks_hash: initial_custom_blocks_hash,
+            recordings: Arc::new(config.initial_recordings),
+            recordings_hash: initial_recordings_hash,
             arm_toggle_by_id: HashMap::new(),
             self_stopped_revision_by_id: HashMap::new(),
             polled_arm_key_state: HashMap::new(),
@@ -150,6 +156,9 @@ impl CoordinatorLoop {
             CoordinatorCommand::SyncScripts(incoming) => self.apply_sync_scripts(incoming),
             CoordinatorCommand::SyncCustomBlocks(updated_custom_blocks) => {
                 self.apply_sync_custom_blocks(updated_custom_blocks);
+            }
+            CoordinatorCommand::SyncRecordings(updated_recordings) => {
+                self.apply_sync_recordings(updated_recordings);
             }
             CoordinatorCommand::UpsertScript(script) => self.apply_upsert_script(script),
             CoordinatorCommand::RemoveScript { script_id } => self.apply_remove_script(&script_id),
@@ -256,6 +265,19 @@ impl CoordinatorLoop {
         );
     }
 
+    fn apply_sync_recordings(&mut self, updated_recordings: Vec<RecordedClip>) {
+        let clip_count = updated_recordings.len();
+        self.recordings_hash = compute_recordings_hash(&updated_recordings);
+        self.recordings = Arc::new(updated_recordings);
+        self.self_stopped_revision_by_id.clear();
+        self.intercept_coordinator.clear_failed_attempt();
+        self.telemetry.record_log(
+            TelemetryLevel::Info,
+            None,
+            format!("Synced {clip_count} recording clip(s)."),
+        );
+    }
+
     fn apply_upsert_script(&mut self, script: ScriptDocument) {
         let script_id = script.id.clone();
         self.self_stopped_revision_by_id.remove(&script_id);
@@ -286,9 +308,11 @@ impl CoordinatorLoop {
             self.self_stopped_revision_by_id.remove(script_id);
             return;
         }
-        if let Err(validation_error) =
-            validate_script_with_custom_blocks(&self.scripts[script_index], &self.custom_blocks)
-        {
+        if let Err(validation_error) = validate_script_with_libraries(
+            &self.scripts[script_index],
+            &self.custom_blocks,
+            &self.recordings,
+        ) {
             let error_message = validation_error.to_string();
             self.scripts[script_index].is_enabled = false;
             self.telemetry
@@ -509,7 +533,7 @@ impl CoordinatorLoop {
             return None;
         }
         if let Err(validation_error) =
-            validate_script_with_custom_blocks(script, &self.custom_blocks)
+            validate_script_with_libraries(script, &self.custom_blocks, &self.recordings)
         {
             self.supervisor.stop_worker_for_script(script_id);
             self.telemetry
@@ -555,7 +579,8 @@ impl CoordinatorLoop {
             return None;
         }
 
-        let revision_hash = compute_script_revision_hash(script, self.custom_blocks_hash);
+        let revision_hash =
+            compute_script_revision_hash(script, self.custom_blocks_hash, self.recordings_hash);
         if self.self_stopped_revision_by_id.get(script_id) == Some(&revision_hash) {
             if !self.telemetry.is_script_in_error(script_id) {
                 self.telemetry.set_status_fields(
@@ -597,6 +622,7 @@ impl CoordinatorLoop {
                     script,
                     revision_hash,
                     Arc::clone(&self.custom_blocks),
+                    Arc::clone(&self.recordings),
                     Arc::clone(&self.input_sink),
                     Arc::clone(&self.physical_input),
                 );

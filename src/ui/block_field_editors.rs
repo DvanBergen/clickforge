@@ -1,6 +1,7 @@
 mod condition_editor;
 mod gaussian_wait_editor;
 mod key_picker;
+mod position_and_recording;
 
 use std::ops::RangeInclusive;
 
@@ -10,31 +11,40 @@ use egui::{
 };
 
 use crate::models::validation::MAX_WAIT_DELAY_MS;
-use crate::models::{BlockId, CustomBlockDefinition, StatementKind, lookup_custom_block};
+use crate::models::{
+    BlockId, CustomBlockDefinition, RecordedClip, StatementKind, lookup_custom_block,
+};
 use crate::ui::theme::{
     BlockVisualColors, CORNER_RADIUS_PILL_PX, FONT_SIZE_SMALL_PX, font_family_mono_bold, palette,
     rich_mono_bold, rich_semibold, truncate_display_text,
 };
 
 pub(crate) use key_picker::render_input_trigger_picker;
+pub(crate) use position_and_recording::format_duration_compact;
 
 use condition_editor::render_condition_editor;
 use gaussian_wait_editor::render_gaussian_wait_sentence;
 use key_picker::{render_key_code_picker, render_mouse_button_combo};
+use position_and_recording::{
+    render_hold_input_and_click_at_sentence, render_mouse_click_at_sentence,
+    render_mouse_move_to_sentence, render_play_recording_sentence,
+};
 
 pub(super) const VARIABLE_INPUT_WIDTH_PX: f32 = 88.0;
 pub(super) const MIN_VARIABLE_VALUE: f64 = -1_000_000_000.0;
 pub(super) const MAX_VARIABLE_VALUE: f64 = 1_000_000_000.0;
 const TYPE_TEXT_WIDTH_PX: f32 = 148.0;
 const PILL_TEXT_SIZE_PX: f32 = 12.5;
-const BLOCK_LABEL_SIZE_PX: f32 = 13.5;
+pub(super) const BLOCK_LABEL_SIZE_PX: f32 = 13.5;
 const MAX_CUSTOM_BLOCK_INLINE_NAME_CHARS: usize = 32;
 
-/// Outcome returned by `render_leaf_block_sentence`, capturing field edits and quick-edit clicks.
+/// Outcome returned by `render_leaf_block_sentence`, capturing field edits and action clicks.
 #[derive(Debug, Default)]
 pub(crate) struct LeafBlockSentenceOutcome {
     pub did_edit: bool,
     pub edit_custom_block_id: Option<String>,
+    pub pick_position_block_id: Option<BlockId>,
+    pub unpack_recording: Option<(BlockId, String)>,
 }
 
 /// Applies recessed dark pill-well styling and bold tabular monospace digits inside a block row.
@@ -101,6 +111,7 @@ pub(crate) fn render_statement_inline_fields(
     statement_kind: &mut StatementKind,
     visual_colors: BlockVisualColors,
     custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
 ) -> bool {
     let is_container = matches!(
         statement_kind,
@@ -119,6 +130,7 @@ pub(crate) fn render_statement_inline_fields(
             statement_kind,
             visual_colors,
             custom_blocks,
+            recordings,
             false,
         )
         .did_edit
@@ -164,6 +176,7 @@ pub(crate) fn render_container_block_sentence(
 }
 
 /// Renders the natural-language sentence and pill inputs for every leaf statement block variant.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_leaf_block_sentence(
     ui: &mut Ui,
     id_namespace: &str,
@@ -171,6 +184,7 @@ pub(crate) fn render_leaf_block_sentence(
     statement_kind: &mut StatementKind,
     visual_colors: BlockVisualColors,
     custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
     allow_quick_edit: bool,
 ) -> LeafBlockSentenceOutcome {
     let is_press_down = matches!(
@@ -348,6 +362,83 @@ pub(crate) fn render_leaf_block_sentence(
             delta_value,
             visual_colors,
         ),
+        StatementKind::MouseMoveTo { x_px, y_px } => {
+            let res =
+                render_mouse_move_to_sentence(ui, x_px, y_px, visual_colors, allow_quick_edit);
+            if res.did_request_pick {
+                outcome.pick_position_block_id = Some(block_id);
+            }
+            res.did_edit
+        }
+        StatementKind::MouseClickAt {
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => {
+            let res = render_mouse_click_at_sentence(
+                ui,
+                id_namespace,
+                block_id,
+                mouse_button,
+                x_px,
+                y_px,
+                hold_duration_ms,
+                visual_colors,
+                allow_quick_edit,
+            );
+            if res.did_request_pick {
+                outcome.pick_position_block_id = Some(block_id);
+            }
+            res.did_edit
+        }
+        StatementKind::HoldInputAndClickAt {
+            hold_input,
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => {
+            let res = render_hold_input_and_click_at_sentence(
+                ui,
+                id_namespace,
+                block_id,
+                hold_input,
+                mouse_button,
+                x_px,
+                y_px,
+                hold_duration_ms,
+                visual_colors,
+                allow_quick_edit,
+            );
+            if res.did_request_pick {
+                outcome.pick_position_block_id = Some(block_id);
+            }
+            res.did_edit
+        }
+        StatementKind::PlayRecording {
+            recording_id,
+            cached_name,
+            speed_multiplier,
+            event_count,
+            duration_ms,
+        } => {
+            let res = render_play_recording_sentence(
+                ui,
+                recording_id,
+                cached_name,
+                speed_multiplier,
+                *event_count,
+                *duration_ms,
+                visual_colors,
+                recordings,
+                allow_quick_edit,
+            );
+            if res.did_request_unpack {
+                outcome.unpack_recording = Some((block_id, recording_id.clone()));
+            }
+            res.did_edit
+        }
         StatementKind::RunCustomBlock {
             custom_block_id,
             cached_name,
@@ -457,7 +548,7 @@ fn render_custom_block_sentence(
     None
 }
 
-fn render_hold_duration_suffix(
+pub(super) fn render_hold_duration_suffix(
     ui: &mut Ui,
     hold_duration_ms: &mut u64,
     visual_colors: BlockVisualColors,
@@ -469,7 +560,7 @@ fn render_hold_duration_suffix(
     did_change
 }
 
-fn render_lead_verb(ui: &mut Ui, verb_text: &str, visual_colors: BlockVisualColors) {
+pub(super) fn render_lead_verb(ui: &mut Ui, verb_text: &str, visual_colors: BlockVisualColors) {
     ui.label(rich_semibold(
         verb_text,
         BLOCK_LABEL_SIZE_PX,

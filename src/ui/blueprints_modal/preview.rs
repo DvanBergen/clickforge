@@ -376,6 +376,42 @@ pub(super) fn format_statement_outline_line(statement_kind: &StatementKind) -> S
             delta_x_px,
             delta_y_px,
         } => format!("Move mouse ({delta_x_px:+} px, {delta_y_px:+} px)"),
+        StatementKind::MouseMoveTo { x_px, y_px } => {
+            format!("Move mouse to ({x_px}, {y_px})")
+        }
+        StatementKind::MouseClickAt {
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => format!(
+            "Click {} at ({x_px}, {y_px}) ({hold_duration_ms} ms)",
+            mouse_button.display_label()
+        ),
+        StatementKind::HoldInputAndClickAt {
+            hold_input,
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => format!(
+            "Hold {} and click {} at ({x_px}, {y_px}) ({hold_duration_ms} ms)",
+            hold_input.display_label(),
+            mouse_button.display_label()
+        ),
+        StatementKind::PlayRecording {
+            cached_name,
+            speed_multiplier,
+            event_count,
+            ..
+        } => {
+            let clip_name = if cached_name.trim().is_empty() {
+                "Recording"
+            } else {
+                cached_name.trim()
+            };
+            format!("Play recording \"{clip_name}\" ({event_count} events, {speed_multiplier:.2}x)")
+        }
         StatementKind::MouseScroll { vertical_steps } => {
             format!("Scroll vertically ({vertical_steps:+})")
         }

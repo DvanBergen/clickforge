@@ -6,9 +6,13 @@ use crate::models::blocks::{
     BlockId, ConditionExpr, MAX_TRIGGER_AND_INPUTS, StatementBlock, StatementKind,
 };
 use crate::models::custom_blocks::CustomBlockDefinition;
+use crate::models::recording::RecordedClip;
 use crate::models::script::{ScriptDocument, ScriptMode};
 use crate::models::target::TargetScope;
 use crate::models::validation_custom::validate_custom_block_call;
+use crate::models::validation_recording::{
+    validate_play_recording_block, validate_position_statement,
+};
 
 /// Maximum script name length in Unicode scalar values.
 pub const MAX_SCRIPT_NAME_CHARS: usize = 120;
@@ -67,6 +71,10 @@ pub enum ValidationIssueCode {
     MissingCustomBlock,
     CyclicCustomBlock,
     KillSwitchCollision,
+    InvalidScreenPosition,
+    MissingRecording,
+    InvalidRecording,
+    InvalidPlaybackSpeed,
 }
 
 /// Single actionable validation finding attached optionally to a specific visual block.
@@ -129,13 +137,22 @@ pub enum ValidationError {
 
 /// Inspects a script and returns every safety, key-collision, timing, and target issue found.
 pub fn inspect_script_validation(script: &ScriptDocument) -> ValidationReport {
-    inspect_script_validation_with_custom_blocks(script, &[])
+    inspect_script_validation_with_libraries(script, &[], &[])
 }
 
 /// Inspects a script while resolving custom tile references transitively against `custom_blocks`.
 pub fn inspect_script_validation_with_custom_blocks(
     script: &ScriptDocument,
     custom_blocks: &[CustomBlockDefinition],
+) -> ValidationReport {
+    inspect_script_validation_with_libraries(script, custom_blocks, &[])
+}
+
+/// Inspects a script against both custom tiles and saved 1:1 input recordings.
+pub fn inspect_script_validation_with_libraries(
+    script: &ScriptDocument,
+    custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
 ) -> ValidationReport {
     let mut report = ValidationReport::default();
 
@@ -144,7 +161,9 @@ pub fn inspect_script_validation_with_custom_blocks(
     validate_kill_switch_and_key_bindings(script, &mut report);
 
     match script.mode {
-        ScriptMode::VisualBlocks => validate_visual_program(script, custom_blocks, &mut report),
+        ScriptMode::VisualBlocks => {
+            validate_visual_program(script, custom_blocks, recordings, &mut report);
+        }
         ScriptMode::AdvancedRust => validate_rust_source(&script.rust_source, &mut report),
     }
 
@@ -155,7 +174,7 @@ pub fn inspect_script_validation_with_custom_blocks(
 pub fn validate_script_for_persistence_and_execution(
     script: &ScriptDocument,
 ) -> Result<(), ValidationError> {
-    validate_script_with_custom_blocks(script, &[])
+    validate_script_with_libraries(script, &[], &[])
 }
 
 /// Enforces the mandatory validation gate with transitive custom tile resolution.
@@ -163,7 +182,16 @@ pub fn validate_script_with_custom_blocks(
     script: &ScriptDocument,
     custom_blocks: &[CustomBlockDefinition],
 ) -> Result<(), ValidationError> {
-    let report = inspect_script_validation_with_custom_blocks(script, custom_blocks);
+    validate_script_with_libraries(script, custom_blocks, &[])
+}
+
+/// Enforces the mandatory validation gate with custom tiles and recorded clips.
+pub fn validate_script_with_libraries(
+    script: &ScriptDocument,
+    custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
+) -> Result<(), ValidationError> {
+    let report = inspect_script_validation_with_libraries(script, custom_blocks, recordings);
     if report.is_valid() {
         return Ok(());
     }
@@ -320,6 +348,7 @@ fn validate_rust_source(rust_source: &str, report: &mut ValidationReport) {
 fn validate_visual_program(
     script: &ScriptDocument,
     custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
     report: &mut ValidationReport,
 ) {
     let additional_input_count = script.visual_program.trigger.additional_held_inputs().len();
@@ -356,10 +385,16 @@ fn validate_visual_program(
     validate_statement_slice_with_options(
         &script.visual_program.statements,
         None,
-        Some((script.kill_switch_key, custom_blocks)),
+        Some((script.kill_switch_key, Some(custom_blocks), recordings)),
         report,
     );
 }
+
+pub(crate) type ValidationLibraryContext<'lib> = (
+    Option<KeyCode>,
+    Option<&'lib [CustomBlockDefinition]>,
+    &'lib [RecordedClip],
+);
 
 fn validate_trigger_inputs_unique(combined_inputs: &[InputTrigger], report: &mut ValidationReport) {
     let mut seen_inputs: Vec<InputTrigger> = Vec::with_capacity(combined_inputs.len());
@@ -386,7 +421,7 @@ fn validate_trigger_inputs_unique(combined_inputs: &[InputTrigger], report: &mut
 pub(crate) fn validate_statement_slice_with_options(
     statements: &[StatementBlock],
     override_block_id: Option<BlockId>,
-    custom_context: Option<(Option<KeyCode>, &[CustomBlockDefinition])>,
+    custom_context: Option<ValidationLibraryContext<'_>>,
     report: &mut ValidationReport,
 ) {
     for block in statements {
@@ -397,7 +432,7 @@ pub(crate) fn validate_statement_slice_with_options(
 fn validate_single_statement(
     block: &StatementBlock,
     override_block_id: Option<BlockId>,
-    custom_context: Option<(Option<KeyCode>, &[CustomBlockDefinition])>,
+    custom_context: Option<ValidationLibraryContext<'_>>,
     report: &mut ValidationReport,
 ) {
     let block_id = override_block_id.or(Some(block.id));
@@ -545,17 +580,53 @@ fn validate_single_statement(
             variable_name,
             delta_value,
         } => validate_variable_mutation(variable_name, *delta_value, block_id, report),
+        StatementKind::MouseMoveTo { x_px, y_px } => {
+            validate_position_statement(*x_px, *y_px, None, block_id, report);
+        }
+        StatementKind::MouseClickAt {
+            x_px,
+            y_px,
+            hold_duration_ms,
+            ..
+        }
+        | StatementKind::HoldInputAndClickAt {
+            x_px,
+            y_px,
+            hold_duration_ms,
+            ..
+        } => {
+            validate_position_statement(*x_px, *y_px, Some(*hold_duration_ms), block_id, report);
+        }
+        StatementKind::PlayRecording {
+            recording_id,
+            cached_name,
+            speed_multiplier,
+            ..
+        } => {
+            if let Some((kill_switch_key, _, recordings)) = custom_context {
+                validate_play_recording_block(
+                    recording_id,
+                    cached_name,
+                    *speed_multiplier,
+                    block_id,
+                    kill_switch_key,
+                    recordings,
+                    report,
+                );
+            }
+        }
         StatementKind::RunCustomBlock {
             custom_block_id,
             cached_name,
         } => {
-            if let Some((kill_switch_key, custom_blocks)) = custom_context {
+            if let Some((kill_switch_key, Some(custom_blocks), recordings)) = custom_context {
                 validate_custom_block_call(
                     custom_block_id,
                     cached_name,
                     block_id,
                     kill_switch_key,
                     custom_blocks,
+                    recordings,
                     report,
                 );
             }

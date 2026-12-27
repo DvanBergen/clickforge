@@ -3,7 +3,7 @@
 use std::fmt::{self, Write as _};
 use std::hash::{DefaultHasher, Hasher};
 
-use crate::models::{BlockId, CustomBlockDefinition, VisualProgram};
+use crate::models::{BlockId, CustomBlockDefinition, RecordedClip, VisualProgram};
 
 const MILLISECONDS_PER_SECOND: f64 = 1_000.0;
 const PERCENTILE_LOW_FRACTION: f64 = 0.05;
@@ -99,15 +99,34 @@ impl RhythmSimulationTimeline {
 }
 
 /// Hashes everything the simulation depends on, so the canvas can cache a timeline per frame.
+#[cfg(test)]
 pub fn compute_program_signature(
     program: &VisualProgram,
     custom_blocks: &[CustomBlockDefinition],
+) -> u64 {
+    compute_program_signature_with_recordings(program, custom_blocks, &[])
+}
+
+/// Hashes the visual program, custom tiles, and recordings library for rhythm preview caching.
+pub fn compute_program_signature_with_recordings(
+    program: &VisualProgram,
+    custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     let mut hash_writer = HasherWriter(&mut hasher);
     let _ = write!(hash_writer, "{:?}{:?}", program.trigger, program.statements);
     for definition in custom_blocks {
         let _ = write!(hash_writer, "{}{:?}", definition.id, definition.statements);
+    }
+    for clip in recordings {
+        let _ = write!(
+            hash_writer,
+            "{}:{}:{}",
+            clip.id,
+            clip.updated_at_epoch_ms,
+            clip.events.len()
+        );
     }
     hasher.finish()
 }

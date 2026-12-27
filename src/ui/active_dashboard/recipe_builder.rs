@@ -356,6 +356,61 @@ fn describe_statement(
             format!("Move {delta_x_px:+},{delta_y_px:+}"),
             format!("Move mouse relative ({delta_x_px:+} px, {delta_y_px:+} px)"),
         ),
+        Kind::MouseMoveTo { x_px, y_px } => (
+            Glyph::TargetCrosshair,
+            format!("Move ({x_px},{y_px})"),
+            format!("Move mouse to screen position ({x_px}, {y_px})"),
+        ),
+        Kind::MouseClickAt {
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => (
+            Glyph::MouseClick,
+            format!("Click {} ({x_px},{y_px})", mouse_button.short_label()),
+            format!(
+                "Click {} at ({x_px}, {y_px}) ({hold_duration_ms} ms hold)",
+                mouse_button.display_label()
+            ),
+        ),
+        Kind::HoldInputAndClickAt {
+            hold_input,
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => (
+            Glyph::MouseHold,
+            format!("Hold+{} ({x_px},{y_px})", mouse_button.short_label()),
+            format!(
+                "Hold {} and click {} at ({x_px}, {y_px}) ({hold_duration_ms} ms hold)",
+                hold_input.display_label(),
+                mouse_button.display_label()
+            ),
+        ),
+        Kind::PlayRecording {
+            cached_name,
+            speed_multiplier,
+            event_count,
+            duration_ms,
+            ..
+        } => {
+            let clip_label = if cached_name.trim().is_empty() {
+                "Recording"
+            } else {
+                cached_name.trim()
+            };
+            (
+                Glyph::PlayTriangle,
+                format!("Rec: {clip_label}"),
+                format!(
+                    "Play 1:1 recording '{clip_label}' ({event_count} events, {}, {:.2}x)",
+                    format_duration(*duration_ms),
+                    speed_multiplier
+                ),
+            )
+        }
         Kind::MouseScroll { vertical_steps } => (
             Glyph::Sliders,
             format!("Scroll {vertical_steps:+}"),

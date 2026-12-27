@@ -3,11 +3,11 @@ use std::time::{Duration, Instant};
 use clickforge_sdk::KeyCode;
 use tracing::warn;
 
-use crate::engine::generate_rust_source_with_custom_blocks;
+use crate::engine::generate_rust_source_with_libraries;
 use crate::models::validation::MAX_SCRIPT_NAME_CHARS;
 use crate::models::{
     CoordinatorCommand, GameTargetRule, ScriptDocument, ScriptMode, TargetScope,
-    inspect_script_validation_with_custom_blocks,
+    inspect_script_validation_with_libraries,
 };
 use crate::ui::app::{
     ClickForgeWorkbenchApp, DeletedScriptUndoEntry, PendingRustExportConfirm, WorkbenchTab,
@@ -51,10 +51,11 @@ impl ClickForgeWorkbenchApp {
         self.scripts[script_index].touch_updated_timestamp();
         let script_snapshot = self.scripts[script_index].clone();
 
-        match self
-            .repository
-            .save_script_with_custom_blocks(&script_snapshot, &self.custom_blocks)
-        {
+        match self.repository.save_script_with_libraries(
+            &script_snapshot,
+            &self.custom_blocks,
+            &self.recordings,
+        ) {
             Ok(_) => {
                 self.dirty_script_ids.remove(&script_snapshot.id);
                 self.last_synced_scripts_by_id
@@ -116,7 +117,7 @@ impl ClickForgeWorkbenchApp {
 
         if self
             .repository
-            .save_script_with_custom_blocks(&restored_script, &self.custom_blocks)
+            .save_script_with_libraries(&restored_script, &self.custom_blocks, &self.recordings)
             .is_ok()
         {
             self.last_synced_scripts_by_id
@@ -140,9 +141,10 @@ impl ClickForgeWorkbenchApp {
             return;
         };
         let script_id = self.scripts[active_index].id.clone();
-        let generated_rust = generate_rust_source_with_custom_blocks(
+        let generated_rust = generate_rust_source_with_libraries(
             &self.scripts[active_index],
             &self.custom_blocks,
+            &self.recordings,
         );
         let last_exported = self.last_exported_rust_by_script_id.get(&script_id);
         let needs_overwrite_confirm = has_customized_rust_source(
@@ -174,9 +176,10 @@ impl ClickForgeWorkbenchApp {
         let Some(active_index) = self.active_script_index() else {
             return;
         };
-        let generated_rust = generate_rust_source_with_custom_blocks(
+        let generated_rust = generate_rust_source_with_libraries(
             &self.scripts[active_index],
             &self.custom_blocks,
+            &self.recordings,
         );
         self.apply_rust_export(active_index, generated_rust);
     }
@@ -212,9 +215,10 @@ impl ClickForgeWorkbenchApp {
             return;
         }
 
-        let validation_report = inspect_script_validation_with_custom_blocks(
+        let validation_report = inspect_script_validation_with_libraries(
             &self.scripts[script_index],
             &self.custom_blocks,
+            &self.recordings,
         );
         if !validation_report.is_valid() {
             let first_reason = validation_report
@@ -230,10 +234,11 @@ impl ClickForgeWorkbenchApp {
         self.scripts[script_index].touch_updated_timestamp();
         let updated_script = self.scripts[script_index].clone();
 
-        match self
-            .repository
-            .save_script_with_custom_blocks(&updated_script, &self.custom_blocks)
-        {
+        match self.repository.save_script_with_libraries(
+            &updated_script,
+            &self.custom_blocks,
+            &self.recordings,
+        ) {
             Ok(_) => {
                 self.dirty_script_ids.remove(&updated_script.id);
                 self.last_synced_scripts_by_id
@@ -279,10 +284,11 @@ impl ClickForgeWorkbenchApp {
 
         self.scripts[script_index].touch_updated_timestamp();
         let updated_script = self.scripts[script_index].clone();
-        match self
-            .repository
-            .save_script_with_custom_blocks(&updated_script, &self.custom_blocks)
-        {
+        match self.repository.save_script_with_libraries(
+            &updated_script,
+            &self.custom_blocks,
+            &self.recordings,
+        ) {
             Ok(_) => {
                 self.last_synced_scripts_by_id
                     .insert(updated_script.id.clone(), updated_script);
@@ -320,10 +326,11 @@ impl ClickForgeWorkbenchApp {
             }
             self.scripts[script_index].touch_updated_timestamp();
             let updated_script = self.scripts[script_index].clone();
-            match self
-                .repository
-                .save_script_with_custom_blocks(&updated_script, &self.custom_blocks)
-            {
+            match self.repository.save_script_with_libraries(
+                &updated_script,
+                &self.custom_blocks,
+                &self.recordings,
+            ) {
                 Ok(_) => {
                     self.last_synced_scripts_by_id
                         .insert(updated_script.id.clone(), updated_script);
@@ -351,10 +358,11 @@ impl ClickForgeWorkbenchApp {
         };
         persisted_script.is_enabled = false;
         persisted_script.touch_updated_timestamp();
-        match self
-            .repository
-            .save_script_with_custom_blocks(&persisted_script, &self.custom_blocks)
-        {
+        match self.repository.save_script_with_libraries(
+            &persisted_script,
+            &self.custom_blocks,
+            &self.recordings,
+        ) {
             Ok(_) => {
                 self.last_synced_scripts_by_id
                     .insert(script_id.to_string(), persisted_script);
@@ -415,9 +423,10 @@ impl ClickForgeWorkbenchApp {
         let was_already_dirty = self.dirty_script_ids.contains(&script_id);
         let can_auto_save = self.active_tab == WorkbenchTab::Active
             && !was_already_dirty
-            && inspect_script_validation_with_custom_blocks(
+            && inspect_script_validation_with_libraries(
                 &self.scripts[active_index],
                 &self.custom_blocks,
+                &self.recordings,
             )
             .is_valid();
 
@@ -426,7 +435,7 @@ impl ClickForgeWorkbenchApp {
             let updated_script = self.scripts[active_index].clone();
             if self
                 .repository
-                .save_script_with_custom_blocks(&updated_script, &self.custom_blocks)
+                .save_script_with_libraries(&updated_script, &self.custom_blocks, &self.recordings)
                 .is_ok()
             {
                 self.dirty_script_ids.remove(&script_id);
@@ -463,7 +472,7 @@ impl ClickForgeWorkbenchApp {
 
         if self
             .repository
-            .save_script_with_custom_blocks(&duplicated_script, &self.custom_blocks)
+            .save_script_with_libraries(&duplicated_script, &self.custom_blocks, &self.recordings)
             .is_ok()
         {
             self.last_synced_scripts_by_id

@@ -1,4 +1,5 @@
 pub mod custom_block_repository;
+pub mod recording_repository;
 pub mod script_repository;
 pub mod settings_store;
 
@@ -15,6 +16,9 @@ use crate::models::ValidationError;
 
 pub use custom_block_repository::{
     CUSTOM_BLOCKS_FILE_NAME, CustomBlockRepository, MAX_CUSTOM_BLOCKS_FILE_BYTES,
+};
+pub use recording_repository::{
+    MAX_RECORDING_FILE_BYTES, RECORDINGS_SUBDIR_NAME, RecordingRepository,
 };
 pub use script_repository::{
     BACKUPS_SUBDIR_NAME, DEFAULT_CONFIG_DIR_NAME, MAX_SCRIPT_BACKUPS, MAX_SCRIPT_FILE_BYTES,
@@ -40,6 +44,9 @@ pub enum StorageError {
 
     #[error("Invalid custom block definition: {reason}")]
     InvalidCustomBlock { reason: String },
+
+    #[error("Invalid recording clip: {reason}")]
+    InvalidRecording { reason: String },
 
     #[error("File '{path}' is {byte_count} bytes, exceeding limit of {max_bytes} bytes")]
     FileTooLarge {

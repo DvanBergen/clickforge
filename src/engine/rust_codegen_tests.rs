@@ -241,3 +241,72 @@ fn generates_tile_flow_for_break_and_stop_and_initializes_rising_edge_state() {
     assert!(generated.contains("TileFlow::StopScript => return Ok(()),"));
     assert!(generated.contains("is_toggle_active = false;\n            continue;"));
 }
+
+#[test]
+fn generates_position_hold_click_and_recording_playback_code() {
+    use clickforge_sdk::{RecordedInputAction, RecordedInputEvent};
+
+    use crate::engine::generate_rust_source_with_libraries;
+    use crate::models::RecordedClip;
+
+    let clip = RecordedClip::from_events(
+        "Combo",
+        "",
+        vec![
+            RecordedInputEvent {
+                at_us: 0,
+                action: RecordedInputAction::KeyDown {
+                    key_code: KeyCode::E,
+                },
+            },
+            RecordedInputEvent {
+                at_us: 5_000,
+                action: RecordedInputAction::KeyUp {
+                    key_code: KeyCode::E,
+                },
+            },
+        ],
+    );
+    let mut script = ScriptDocument::new_building_upgrade_template();
+    script.visual_program = VisualProgram::new(TriggerBlock::OnInputPressed {
+        trigger_input: InputTrigger::Key(KeyCode::F6),
+        additional_held_inputs: Vec::new(),
+    });
+    script
+        .visual_program
+        .append_root_block(StatementKind::MouseMoveTo {
+            x_px: 100,
+            y_px: 200,
+        });
+    script
+        .visual_program
+        .append_root_block(StatementKind::MouseClickAt {
+            mouse_button: MouseButton::Right,
+            x_px: 300,
+            y_px: 400,
+            hold_duration_ms: 15,
+        });
+    script
+        .visual_program
+        .append_root_block(StatementKind::HoldInputAndClickAt {
+            hold_input: InputTrigger::Key(KeyCode::LeftShift),
+            mouse_button: MouseButton::Left,
+            x_px: 500,
+            y_px: 600,
+            hold_duration_ms: 12,
+        });
+    script
+        .visual_program
+        .append_root_block(clip.to_statement_kind());
+
+    let source = generate_rust_source_with_libraries(&script, &[], &[clip]);
+    assert!(source.contains("script_context.mouse_move_absolute(100, 200)?;"));
+    assert!(source.contains("script_context.mouse_click_at(MouseButton::Right, 300, 400, 15)?;"));
+    assert!(source.contains(
+        "script_context.hold_input_and_click_at(InputTrigger::Key(KeyCode::LeftShift), MouseButton::Left, 500, 600, 12)?;"
+    ));
+    assert!(source.contains("script_context.play_recorded_events("));
+    assert!(source.contains("RecordedInputAction::KeyDown { key_code: KeyCode::E }"));
+    assert!(!source.contains(".unwrap()"));
+    assert!(!source.contains(".expect("));
+}

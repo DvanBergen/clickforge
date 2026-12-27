@@ -14,12 +14,15 @@ use egui::{CentralPanel, Event, Panel, Ui, ViewportCommand};
 use tracing::warn;
 
 use crate::engine::CoordinatorHandle;
-use crate::linux::WindowWatcher;
+use crate::linux::{InputRecorder, WindowWatcher};
 use crate::models::{
-    AppTheme, CompileResultSnapshot, CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument,
-    ScriptExecutionPhase, ScriptMode, TrayUiEvent, inspect_script_validation_with_custom_blocks,
+    AppTheme, CompileResultSnapshot, CoordinatorSnapshot, CustomBlockDefinition, RecordedClip,
+    ScriptDocument, ScriptExecutionPhase, ScriptMode, TrayUiEvent,
+    inspect_script_validation_with_libraries,
 };
-use crate::storage::{AppSettings, CustomBlockRepository, ScriptRepository, SettingsStore};
+use crate::storage::{
+    AppSettings, CustomBlockRepository, RecordingRepository, ScriptRepository, SettingsStore,
+};
 use crate::tray::SystemTrayHandle;
 use crate::ui::active_dashboard::{
     ActiveDashboardViewModel, render_active_dashboard, render_uinput_offline_banner,
@@ -34,7 +37,9 @@ use crate::ui::blueprints_modal::{
     BlueprintsModalState, BlueprintsModalTab, render_blueprints_modal,
 };
 use crate::ui::custom_block_modal::{CustomBlockModalState, render_custom_block_modal};
+use crate::ui::recorder_modal::{RecorderModalState, render_recorder_modal};
 use crate::ui::rust_editor_panel::render_rust_editor_panel;
+use crate::ui::screen_pick_overlay::ScreenPickState;
 use crate::ui::script_settings_bar::{
     KeyCaptureTarget, ScriptSettingsBarState, render_script_settings_bar,
 };
@@ -61,12 +66,15 @@ const KEY_CAPTURE_SHORTCUT_COOLDOWN_MS: u64 = 150;
 pub struct WorkbenchLaunchBundle {
     pub scripts: Vec<ScriptDocument>,
     pub custom_blocks: Vec<CustomBlockDefinition>,
+    pub recordings: Vec<RecordedClip>,
     pub repository: ScriptRepository,
     pub custom_block_repository: CustomBlockRepository,
+    pub recording_repository: RecordingRepository,
     pub settings_store: SettingsStore,
     pub settings: AppSettings,
     pub coordinator: CoordinatorHandle,
     pub window_watcher: Arc<WindowWatcher>,
+    pub input_recorder: Arc<InputRecorder>,
     pub tray_handle: Option<Arc<SystemTrayHandle>>,
     pub tray_event_receiver: Receiver<TrayUiEvent>,
     pub shutdown_flag: Arc<AtomicBool>,
@@ -87,14 +95,17 @@ pub struct ClickForgeWorkbenchApp {
     pub(crate) scripts: Vec<ScriptDocument>,
     pub(crate) last_synced_scripts_by_id: HashMap<String, ScriptDocument>,
     pub(crate) custom_blocks: Vec<CustomBlockDefinition>,
+    pub(crate) recordings: Vec<RecordedClip>,
     pub(crate) selected_script_id: Option<String>,
     pub(crate) dirty_script_ids: HashSet<String>,
     pub(crate) repository: ScriptRepository,
     pub(crate) custom_block_repository: CustomBlockRepository,
+    pub(crate) recording_repository: RecordingRepository,
     pub(crate) settings_store: SettingsStore,
     pub(crate) settings: AppSettings,
     pub(crate) coordinator: CoordinatorHandle,
     pub(crate) window_watcher: Arc<WindowWatcher>,
+    pub(crate) input_recorder: Arc<InputRecorder>,
     pub(super) tray_handle: Option<Arc<SystemTrayHandle>>,
     pub(super) tray_event_receiver: Receiver<TrayUiEvent>,
     shutdown_flag: Arc<AtomicBool>,
@@ -106,6 +117,8 @@ pub struct ClickForgeWorkbenchApp {
     pub(crate) new_script_modal_state: NewScriptModalState,
     pub(crate) custom_block_modal_state: CustomBlockModalState,
     pub(crate) blueprints_modal_state: BlueprintsModalState,
+    pub(crate) recorder_modal_state: RecorderModalState,
+    pub(crate) screen_pick_state: ScreenPickState,
     pub(crate) block_drag_state: BlockDragState,
     histogram_cache: GaussianHistogramCache,
     pub(crate) visual_history_by_script_id: HashMap<String, VisualProgramHistory>,
@@ -141,14 +154,17 @@ impl ClickForgeWorkbenchApp {
             scripts: bundle.scripts,
             last_synced_scripts_by_id,
             custom_blocks: bundle.custom_blocks,
+            recordings: bundle.recordings,
             selected_script_id: initial_selected_id,
             dirty_script_ids: HashSet::new(),
             repository: bundle.repository,
             custom_block_repository: bundle.custom_block_repository,
+            recording_repository: bundle.recording_repository,
             settings_store: bundle.settings_store,
             settings: bundle.settings,
             coordinator: bundle.coordinator,
             window_watcher: bundle.window_watcher,
+            input_recorder: bundle.input_recorder,
             tray_handle: bundle.tray_handle,
             tray_event_receiver: bundle.tray_event_receiver,
             shutdown_flag: bundle.shutdown_flag,
@@ -160,6 +176,8 @@ impl ClickForgeWorkbenchApp {
             new_script_modal_state: NewScriptModalState::default(),
             custom_block_modal_state: CustomBlockModalState::default(),
             blueprints_modal_state: BlueprintsModalState::default(),
+            recorder_modal_state: RecorderModalState::default(),
+            screen_pick_state: ScreenPickState::default(),
             block_drag_state: BlockDragState::default(),
             histogram_cache: GaussianHistogramCache::default(),
             visual_history_by_script_id: HashMap::new(),
@@ -188,6 +206,8 @@ impl ClickForgeWorkbenchApp {
             || self.new_script_modal_state.is_open
             || self.custom_block_modal_state.is_open
             || self.blueprints_modal_state.is_open
+            || self.recorder_modal_state.is_open
+            || self.screen_pick_state.is_active()
     }
 
     pub(crate) fn cancel_active_key_capture(&mut self) {
@@ -308,6 +328,7 @@ impl ClickForgeWorkbenchApp {
                     scripts: &self.scripts,
                     last_synced_scripts_by_id: &self.last_synced_scripts_by_id,
                     custom_blocks: &self.custom_blocks,
+                    recordings: &self.recordings,
                     selected_script_id: self.selected_script_id.as_deref(),
                     dirty_script_ids: &self.dirty_script_ids,
                     snapshot: &self.latest_snapshot,
@@ -338,6 +359,7 @@ impl ClickForgeWorkbenchApp {
                 let active_script_mut = active_index.map(|index| &mut self.scripts[index]);
                 let bar_state = ScriptSettingsBarState {
                     custom_blocks: &self.custom_blocks,
+                    recordings: &self.recordings,
                     last_synced_script,
                     is_dirty: is_active_dirty,
                     is_export_confirm_pending,
@@ -402,9 +424,10 @@ impl ClickForgeWorkbenchApp {
                 let runtime_phase = runtime_status
                     .map(|status| status.phase)
                     .unwrap_or(ScriptExecutionPhase::Disabled);
-                let validation_report = inspect_script_validation_with_custom_blocks(
+                let validation_report = inspect_script_validation_with_libraries(
                     &self.scripts[script_index],
                     &self.custom_blocks,
+                    &self.recordings,
                 );
 
                 match self.scripts[script_index].mode {
@@ -414,6 +437,7 @@ impl ClickForgeWorkbenchApp {
                         active_block_id,
                         &validation_report,
                         &self.custom_blocks,
+                        &self.recordings,
                         &mut self.block_drag_state,
                         &mut canvas_actions,
                     ),
@@ -510,6 +534,25 @@ impl ClickForgeWorkbenchApp {
             &mut blueprints_actions,
         );
         self.apply_blueprints_modal_actions(egui_context, blueprints_actions);
+
+        let mut recorder_modal_actions = Vec::new();
+        let active_kill_switch = self
+            .active_script_index()
+            .and_then(|index| self.scripts[index].kill_switch_key);
+        render_recorder_modal(
+            egui_context,
+            &mut self.recorder_modal_state,
+            &self.recordings,
+            &self.input_recorder,
+            active_kill_switch,
+            &mut recorder_modal_actions,
+        );
+        self.apply_recorder_modal_actions(recorder_modal_actions);
+
+        if let Some(pick_outcome) = self.screen_pick_state.poll_and_render(egui_context) {
+            self.apply_screen_pick_outcome(pick_outcome);
+        }
+        self.screen_pick_state.render_waiting_banner(egui_context);
     }
 }
 
@@ -544,6 +587,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
         self.handle_tray_events(egui_context);
         self.handle_close_request(egui_context);
         self.refresh_self_window_active_guard(egui_context);
+        self.poll_recorder_lifecycle();
         self.latest_snapshot = self.coordinator.snapshot();
         self.schedule_repaint_pacing(egui_context);
     }
@@ -570,6 +614,7 @@ impl eframe::App for ClickForgeWorkbenchApp {
                     scripts: &self.scripts,
                     last_synced_scripts_by_id: &self.last_synced_scripts_by_id,
                     custom_blocks: &self.custom_blocks,
+                    recordings: &self.recordings,
                     selected_script_id: self.selected_script_id.as_deref(),
                     dirty_script_ids: &self.dirty_script_ids,
                     snapshot: &self.latest_snapshot,

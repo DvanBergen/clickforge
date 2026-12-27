@@ -4,7 +4,7 @@ use crate::models::validation::MAX_SCRIPT_NAME_CHARS;
 use crate::models::{
     CoordinatorCommand, ScriptDocument, ScriptMode, StatementKind, TargetScope,
     all_rust_code_snippets, all_starter_custom_tiles, all_visual_script_blueprints,
-    inspect_script_validation_with_custom_blocks,
+    inspect_script_validation_with_libraries,
 };
 use crate::ui::app::{ClickForgeWorkbenchApp, WorkbenchTab};
 use crate::ui::blueprints_modal::{BlueprintsModalAction, BlueprintsModalTab};
@@ -226,14 +226,17 @@ impl ClickForgeWorkbenchApp {
     ) {
         let new_script_id = new_script.id.clone();
         let new_script_name = new_script.name.clone();
-        let can_persist_now =
-            inspect_script_validation_with_custom_blocks(&new_script, &self.custom_blocks)
-                .is_valid();
+        let can_persist_now = inspect_script_validation_with_libraries(
+            &new_script,
+            &self.custom_blocks,
+            &self.recordings,
+        )
+        .is_valid();
 
         if can_persist_now
             && self
                 .repository
-                .save_script_with_custom_blocks(&new_script, &self.custom_blocks)
+                .save_script_with_libraries(&new_script, &self.custom_blocks, &self.recordings)
                 .is_ok()
         {
             self.last_synced_scripts_by_id

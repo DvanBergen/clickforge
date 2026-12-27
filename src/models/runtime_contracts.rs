@@ -4,6 +4,7 @@ use thiserror::Error;
 
 use crate::models::blocks::BlockId;
 use crate::models::custom_blocks::CustomBlockDefinition;
+use crate::models::recording::RecordedClip;
 use crate::models::script::ScriptDocument;
 use crate::models::target::{ActiveWindowSnapshot, RunningProcessEntry};
 
@@ -34,6 +35,11 @@ pub trait InputSink: Send + Sync {
     fn mouse_down(&self, mouse_button: MouseButton) -> Result<(), InputError>;
     fn mouse_up(&self, mouse_button: MouseButton) -> Result<(), InputError>;
     fn mouse_move_relative(&self, delta_x_px: i32, delta_y_px: i32) -> Result<(), InputError>;
+    fn mouse_move_absolute(&self, _x_px: i32, _y_px: i32) -> Result<(), InputError> {
+        Err(InputError::UnsupportedInput {
+            detail: "Absolute screen positioning is not supported by this input sink.".to_string(),
+        })
+    }
     fn mouse_scroll(&self, vertical_steps: i32) -> Result<(), InputError>;
     fn key_down(&self, key_code: KeyCode) -> Result<(), InputError>;
     fn key_up(&self, key_code: KeyCode) -> Result<(), InputError>;
@@ -292,6 +298,7 @@ impl CoordinatorSnapshot {
 pub enum CoordinatorCommand {
     SyncScripts(Vec<ScriptDocument>),
     SyncCustomBlocks(Vec<CustomBlockDefinition>),
+    SyncRecordings(Vec<RecordedClip>),
     UpsertScript(ScriptDocument),
     RemoveScript { script_id: String },
     SetScriptEnabled { script_id: String, is_enabled: bool },

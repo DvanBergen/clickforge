@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::models::{
     CoordinatorCommand, CustomBlockDefinition, MAX_CUSTOM_BLOCKS, StatementBlock, StatementKind,
-    inspect_script_validation_with_custom_blocks, lookup_custom_block,
+    inspect_script_validation_with_libraries, lookup_custom_block,
 };
 use crate::ui::app::{ClickForgeWorkbenchApp, DeletedCustomBlockUndoEntry};
 use crate::ui::app_actions::DELETE_UNDO_TOAST_DURATION_MS;
@@ -221,6 +221,7 @@ impl ClickForgeWorkbenchApp {
         updated_name: &str,
     ) {
         let custom_blocks_snapshot = self.custom_blocks.clone();
+        let recordings_snapshot = self.recordings.clone();
         for script in &mut self.scripts {
             let did_rename = update_cached_custom_block_name_in_slice(
                 &mut script.visual_program.statements,
@@ -231,13 +232,21 @@ impl ClickForgeWorkbenchApp {
                 continue;
             }
             let is_clean_and_valid = !self.dirty_script_ids.contains(&script.id)
-                && inspect_script_validation_with_custom_blocks(script, &custom_blocks_snapshot)
-                    .is_valid();
+                && inspect_script_validation_with_libraries(
+                    script,
+                    &custom_blocks_snapshot,
+                    &recordings_snapshot,
+                )
+                .is_valid();
             if is_clean_and_valid {
                 script.touch_updated_timestamp();
                 if self
                     .repository
-                    .save_script_with_custom_blocks(script, &custom_blocks_snapshot)
+                    .save_script_with_libraries(
+                        script,
+                        &custom_blocks_snapshot,
+                        &recordings_snapshot,
+                    )
                     .is_ok()
                 {
                     self.last_synced_scripts_by_id

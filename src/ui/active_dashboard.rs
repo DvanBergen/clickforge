@@ -15,7 +15,7 @@ use egui::{
 
 use crate::models::{
     ActiveWindowSnapshot, CoordinatorSnapshot, CustomBlockDefinition, InputSubsystemStatus,
-    ScriptDocument,
+    RecordedClip, ScriptDocument,
 };
 use crate::ui::glyphs::{GlyphKind, allocate_and_paint_glyph};
 use crate::ui::theme::{
@@ -76,6 +76,7 @@ pub struct ActiveDashboardViewModel<'frame> {
     pub scripts: &'frame [ScriptDocument],
     pub last_synced_scripts_by_id: &'frame HashMap<String, ScriptDocument>,
     pub custom_blocks: &'frame [CustomBlockDefinition],
+    pub recordings: &'frame [RecordedClip],
     pub selected_script_id: Option<&'frame str>,
     pub dirty_script_ids: &'frame HashSet<String>,
     pub snapshot: &'frame CoordinatorSnapshot,

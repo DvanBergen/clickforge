@@ -265,3 +265,90 @@ fn signature_is_stable_and_changes_with_edits() {
     program.append_root_block(StatementKind::WaitFixed { delay_ms: 5 });
     assert_ne!(baseline_signature, compute_program_signature(&program, &[]));
 }
+
+#[test]
+fn simulates_screen_position_and_recording_playback_blocks() {
+    use clickforge_sdk::{RecordedInputAction, RecordedInputEvent};
+
+    use crate::models::RecordedClip;
+
+    let clip = RecordedClip::from_events(
+        "Burst Combo",
+        "",
+        vec![
+            RecordedInputEvent {
+                at_us: 0,
+                action: RecordedInputAction::KeyDown {
+                    key_code: KeyCode::E,
+                },
+            },
+            RecordedInputEvent {
+                at_us: 20_000,
+                action: RecordedInputAction::MouseDown {
+                    mouse_button: MouseButton::Left,
+                },
+            },
+            RecordedInputEvent {
+                at_us: 40_000,
+                action: RecordedInputAction::MouseUp {
+                    mouse_button: MouseButton::Left,
+                },
+            },
+            RecordedInputEvent {
+                at_us: 50_000,
+                action: RecordedInputAction::KeyUp {
+                    key_code: KeyCode::E,
+                },
+            },
+        ],
+    );
+    let mut program = VisualProgram::new(TriggerBlock::OnInputPressed {
+        trigger_input: InputTrigger::Key(KeyCode::F6),
+        additional_held_inputs: Vec::new(),
+    });
+    program.append_root_block(StatementKind::MouseMoveTo {
+        x_px: 640,
+        y_px: 360,
+    });
+    program.append_root_block(StatementKind::MouseClickAt {
+        mouse_button: MouseButton::Left,
+        x_px: 800,
+        y_px: 450,
+        hold_duration_ms: 12,
+    });
+    program.append_root_block(StatementKind::HoldInputAndClickAt {
+        hold_input: InputTrigger::Key(KeyCode::LeftShift),
+        mouse_button: MouseButton::Right,
+        x_px: 900,
+        y_px: 500,
+        hold_duration_ms: 10,
+    });
+    program.append_root_block(clip.to_statement_kind());
+
+    let timeline = simulate_rhythm_with_recordings(&program, &[], &[clip], TEST_SEED);
+    assert!(timeline.is_single_pass);
+    assert!(
+        timeline
+            .beats
+            .iter()
+            .any(|beat| beat.category == BeatCategory::MouseMove && beat.label.contains("640"))
+    );
+    assert!(
+        timeline
+            .beats
+            .iter()
+            .any(|beat| beat.category == BeatCategory::MouseClick && beat.label.contains("800"))
+    );
+    assert!(
+        timeline
+            .beats
+            .iter()
+            .any(|beat| beat.category == BeatCategory::MouseClick && beat.label.contains("900"))
+    );
+    assert!(
+        timeline
+            .beats
+            .iter()
+            .any(|beat| beat.category == BeatCategory::KeyAction && beat.label.contains("Rec E"))
+    );
+}
