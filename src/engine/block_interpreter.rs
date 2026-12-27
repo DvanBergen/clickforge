@@ -1,24 +1,25 @@
+mod playback;
+mod variables;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use clickforge_sdk::{InputTrigger, MouseButton};
-use rand::RngExt;
+use clickforge_sdk::InputTrigger;
 
 use crate::engine::timing::{
-    INTERRUPT_POLL_SLICE_MS, perform_key_tap_on_sink, perform_mouse_click_on_sink,
-    perform_type_text_on_sink, sample_clamped_gaussian_delay_ms, sample_uniform_delay_ms,
-    wait_interruptible_ms,
+    perform_key_tap_on_sink, perform_mouse_click_on_sink, perform_type_text_on_sink,
+    sample_clamped_gaussian_delay_ms, sample_uniform_delay_ms, wait_interruptible_ms,
 };
 use crate::models::{
     BlockId, ConditionExpr, CustomBlockDefinition, InputSink, MAX_CUSTOM_BLOCK_CALL_DEPTH,
-    PhysicalInputReader, StatementBlock, StatementKind, TriggerBlock, VisualProgram,
+    PhysicalInputReader, RecordedClip, StatementBlock, StatementKind, TriggerBlock, VisualProgram,
     lookup_custom_block,
 };
+use variables::{change_variable_value, evaluate_condition_expr, set_variable_value};
 
-/// Maximum distinct local script variables permitted per Visual Block execution.
-pub const MAX_SCRIPT_VARIABLES: usize = 64;
+pub use variables::MAX_SCRIPT_VARIABLES;
 
 /// Minimum loop yield in microseconds preventing tight zero-delay busy-spin CPU lockups.
 pub const MIN_LOOP_YIELD_MICROS: u64 = 250;
@@ -58,6 +59,7 @@ impl BlockExecutionHooks {
 pub struct VisualExecutionRequest<'run> {
     pub program: &'run VisualProgram,
     pub custom_blocks: &'run [CustomBlockDefinition],
+    pub recordings: &'run [RecordedClip],
     pub input_sink: Arc<dyn InputSink>,
     pub physical_input: Arc<dyn PhysicalInputReader>,
     pub abort_flag: &'run AtomicBool,
@@ -90,6 +92,7 @@ impl Drop for InputReleaseGuard {
 
 struct InterpreterState<'run> {
     custom_blocks: &'run [CustomBlockDefinition],
+    recordings: &'run [RecordedClip],
     input_sink: Arc<dyn InputSink>,
     physical_input: Arc<dyn PhysicalInputReader>,
     abort_flag: &'run AtomicBool,
@@ -157,7 +160,77 @@ impl<'run> InterpreterState<'run> {
             StatementKind::MouseHoldWhilePressed {
                 button,
                 watch_input,
-            } => self.execute_mouse_hold_while_pressed(*button, *watch_input),
+            } => {
+                let completed = playback::execute_mouse_hold_while_pressed(
+                    self.input_sink.as_ref(),
+                    self.physical_input.as_ref(),
+                    *button,
+                    *watch_input,
+                    self.abort_flag,
+                    &mut || self.hooks.report_action_executed(),
+                )?;
+                Ok(flow_from_completed(completed))
+            }
+            StatementKind::MouseMoveTo { x_px, y_px } => {
+                self.input_sink
+                    .mouse_move_absolute(*x_px, *y_px)
+                    .map_err(|input_error| input_error.to_string())?;
+                self.hooks.report_action_executed();
+                Ok(BlockControlFlow::Continue)
+            }
+            StatementKind::MouseClickAt {
+                mouse_button,
+                x_px,
+                y_px,
+                hold_duration_ms,
+            } => {
+                let completed = playback::execute_mouse_click_at(
+                    self.input_sink.as_ref(),
+                    *mouse_button,
+                    *x_px,
+                    *y_px,
+                    *hold_duration_ms,
+                    self.abort_flag,
+                )?;
+                self.hooks.report_action_executed();
+                Ok(flow_from_completed(completed))
+            }
+            StatementKind::HoldInputAndClickAt {
+                hold_input,
+                mouse_button,
+                x_px,
+                y_px,
+                hold_duration_ms,
+            } => {
+                let completed = playback::execute_hold_input_and_click_at(
+                    self.input_sink.as_ref(),
+                    *hold_input,
+                    *mouse_button,
+                    *x_px,
+                    *y_px,
+                    *hold_duration_ms,
+                    self.abort_flag,
+                )?;
+                self.hooks.report_action_executed();
+                Ok(flow_from_completed(completed))
+            }
+            StatementKind::PlayRecording {
+                recording_id,
+                cached_name,
+                speed_multiplier,
+                ..
+            } => {
+                let completed = playback::execute_play_recording(
+                    self.input_sink.as_ref(),
+                    self.recordings,
+                    recording_id,
+                    cached_name,
+                    *speed_multiplier,
+                    self.abort_flag,
+                    &mut || self.hooks.report_action_executed(),
+                )?;
+                Ok(flow_from_completed(completed))
+            }
             StatementKind::MouseClick { .. }
             | StatementKind::MouseDown { .. }
             | StatementKind::MouseUp { .. }
@@ -248,40 +321,6 @@ impl<'run> InterpreterState<'run> {
                     return Ok(flow_signal);
                 }
             }
-        }
-        Ok(BlockControlFlow::Continue)
-    }
-
-    fn execute_mouse_hold_while_pressed(
-        &mut self,
-        mouse_button: MouseButton,
-        watch_input: InputTrigger,
-    ) -> Result<BlockControlFlow, String> {
-        if self.is_aborted() {
-            return Ok(BlockControlFlow::Aborted);
-        }
-        if !is_input_currently_pressed(self.physical_input.as_ref(), watch_input) {
-            return Ok(BlockControlFlow::Continue);
-        }
-        self.input_sink
-            .mouse_down(mouse_button)
-            .map_err(|input_error| input_error.to_string())?;
-        self.hooks.report_action_executed();
-
-        while !self.abort_flag.load(Ordering::Acquire)
-            && is_input_currently_pressed(self.physical_input.as_ref(), watch_input)
-        {
-            std::thread::sleep(Duration::from_millis(INTERRUPT_POLL_SLICE_MS));
-        }
-
-        let release_result = self
-            .input_sink
-            .mouse_up(mouse_button)
-            .map_err(|input_error| input_error.to_string());
-        release_result?;
-
-        if self.is_aborted() {
-            return Ok(BlockControlFlow::Aborted);
         }
         Ok(BlockControlFlow::Continue)
     }
@@ -459,13 +498,7 @@ impl<'run> InterpreterState<'run> {
         variable_name: &str,
         value: f64,
     ) -> Result<BlockControlFlow, String> {
-        if !value.is_finite() {
-            return Err(format!(
-                "variable '{variable_name}' received a non-finite value"
-            ));
-        }
-        self.ensure_variable_capacity(variable_name)?;
-        self.variables.insert(variable_name.to_string(), value);
+        set_variable_value(&mut self.variables, variable_name, value)?;
         Ok(BlockControlFlow::Continue)
     }
 
@@ -474,73 +507,12 @@ impl<'run> InterpreterState<'run> {
         variable_name: &str,
         delta_value: f64,
     ) -> Result<BlockControlFlow, String> {
-        if !delta_value.is_finite() {
-            return Err(format!(
-                "variable '{variable_name}' delta must be a finite number"
-            ));
-        }
-        self.ensure_variable_capacity(variable_name)?;
-        let current_value = self.variables.get(variable_name).copied().unwrap_or(0.0);
-        let updated_value = current_value + delta_value;
-        if !updated_value.is_finite() {
-            return Err(format!(
-                "variable '{variable_name}' overflowed to a non-finite value"
-            ));
-        }
-        self.variables
-            .insert(variable_name.to_string(), updated_value);
+        change_variable_value(&mut self.variables, variable_name, delta_value)?;
         Ok(BlockControlFlow::Continue)
     }
 
-    fn ensure_variable_capacity(&self, variable_name: &str) -> Result<(), String> {
-        if self.variables.contains_key(variable_name) {
-            return Ok(());
-        }
-        if self.variables.len() >= MAX_SCRIPT_VARIABLES {
-            return Err(format!(
-                "script variable limit of {MAX_SCRIPT_VARIABLES} exceeded"
-            ));
-        }
-        Ok(())
-    }
-
-    fn evaluate_condition(&self, condition: &ConditionExpr) -> bool {
-        match condition {
-            ConditionExpr::IsInputPressed { input } => {
-                self.physical_input.is_trigger_pressed(*input)
-            }
-            ConditionExpr::RandomChance { chance_percent } => {
-                if !chance_percent.is_finite() || *chance_percent <= 0.0 {
-                    return false;
-                }
-                if *chance_percent >= 100.0 {
-                    return true;
-                }
-                let rolled_percent: f64 = rand::rng().random_range(0.0_f64..100.0_f64);
-                rolled_percent < *chance_percent
-            }
-            ConditionExpr::CompareVariable {
-                variable_name,
-                operator,
-                target_value,
-            } => {
-                let current_value = self.variables.get(variable_name).copied().unwrap_or(0.0);
-                operator.evaluate(current_value, *target_value)
-            }
-            ConditionExpr::Not { inner_condition } => !self.evaluate_condition(inner_condition),
-            ConditionExpr::And {
-                left_condition,
-                right_condition,
-            } => {
-                self.evaluate_condition(left_condition) && self.evaluate_condition(right_condition)
-            }
-            ConditionExpr::Or {
-                left_condition,
-                right_condition,
-            } => {
-                self.evaluate_condition(left_condition) || self.evaluate_condition(right_condition)
-            }
-        }
+    fn evaluate_condition(&self, condition: &crate::models::ConditionExpr) -> bool {
+        evaluate_condition_expr(condition, self.physical_input.as_ref(), &self.variables)
     }
 
     fn wait_idle_slice(&self) {
@@ -563,6 +535,7 @@ pub fn execute_visual_program(
         VisualExecutionRequest {
             program,
             custom_blocks: &[],
+            recordings: &[],
             input_sink,
             physical_input,
             abort_flag,
@@ -579,6 +552,7 @@ pub fn execute_visual_program_with_request(
     let VisualExecutionRequest {
         program,
         custom_blocks,
+        recordings,
         input_sink,
         physical_input,
         abort_flag,
@@ -588,6 +562,7 @@ pub fn execute_visual_program_with_request(
     };
     let mut state = InterpreterState {
         custom_blocks,
+        recordings,
         input_sink,
         physical_input,
         abort_flag,
@@ -632,17 +607,10 @@ pub fn execute_visual_program_with_request(
     outcome
 }
 
-fn is_input_currently_pressed(
-    physical_input: &dyn PhysicalInputReader,
-    watch_input: InputTrigger,
-) -> bool {
-    physical_input.is_trigger_pressed(watch_input)
-}
-
 fn are_all_inputs_pressed(
     physical_input: &dyn PhysicalInputReader,
-    trigger_input: InputTrigger,
-    additional_held_inputs: &[InputTrigger],
+    trigger_input: clickforge_sdk::InputTrigger,
+    additional_held_inputs: &[clickforge_sdk::InputTrigger],
 ) -> bool {
     if !physical_input.is_trigger_pressed(trigger_input) {
         return false;

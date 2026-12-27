@@ -189,6 +189,7 @@ fn render_modal_step_slice(
                                 &mut block.kind,
                                 visual_colors,
                                 existing_custom_blocks,
+                                &[],
                             );
                         },
                     );

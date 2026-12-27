@@ -130,6 +130,7 @@ fn coordinator_enforces_focus_gating_kill_switch_and_key_capture() -> Result<(),
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![game_script.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: Arc::clone(&sink) as Arc<dyn InputSink>,
         physical_input: Arc::clone(&physical) as Arc<dyn PhysicalInputReader>,
         trigger_intercept: Arc::clone(&intercept) as Arc<dyn TriggerInterceptControl>,
@@ -225,6 +226,7 @@ fn coordinator_refuses_to_arm_script_without_kill_switch() {
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![invalid_script.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: sink,
         physical_input: physical,
         trigger_intercept: Arc::clone(&intercept) as Arc<dyn TriggerInterceptControl>,
@@ -264,6 +266,7 @@ fn coordinator_toggles_script_armed_state_via_arm_toggle_key() {
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![script.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: sink,
         physical_input: physical,
         trigger_intercept: Arc::clone(&intercept) as Arc<dyn TriggerInterceptControl>,
@@ -385,6 +388,7 @@ fn failed_trigger_intercept_logs_warning_once_without_tick_spam() -> Result<(), 
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![game_script.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: Arc::new(RecordingSink::default()),
         physical_input: Arc::new(TestPhysicalInput::default()),
         trigger_intercept: Arc::clone(&failing_intercept) as Arc<dyn TriggerInterceptControl>,
@@ -502,6 +506,7 @@ fn manual_compile_on_disabled_script_preserves_compiling_phase() -> Result<(), S
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![script.clone()],
         initial_custom_blocks: Vec::new(),
+        initial_recordings: Vec::new(),
         input_sink: Arc::new(RecordingSink::default()),
         physical_input: Arc::new(TestPhysicalInput::default()),
         trigger_intercept: Arc::new(TrackingIntercept::default()),
@@ -596,6 +601,7 @@ fn coordinator_syncs_custom_blocks_live_and_enforces_kill_switch_collisions() ->
     let handle = start_coordinator(CoordinatorStartConfig {
         initial_scripts: vec![script.clone()],
         initial_custom_blocks: vec![custom_tile.clone()],
+        initial_recordings: Vec::new(),
         input_sink: Arc::clone(&sink) as Arc<dyn InputSink>,
         physical_input: Arc::clone(&physical) as Arc<dyn PhysicalInputReader>,
         trigger_intercept: Arc::new(TrackingIntercept::default()),

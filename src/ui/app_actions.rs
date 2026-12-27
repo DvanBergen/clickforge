@@ -1,15 +1,16 @@
 mod custom_blocks;
 mod history;
+mod recording_and_picker;
 
 use std::time::{Duration, Instant};
 
 use clickforge_sdk::KeyCode;
 use egui::{Key, Modifiers};
 
-use crate::engine::generate_rust_source_with_custom_blocks;
+use crate::engine::generate_rust_source_with_libraries;
 use crate::models::{
     CoordinatorCommand, GameTargetRule, ScriptDocument, ScriptMode, TargetScope,
-    inspect_script_validation_with_custom_blocks,
+    inspect_script_validation_with_libraries,
 };
 use crate::ui::active_dashboard::ActiveDashboardAction;
 use crate::ui::app::{ClickForgeWorkbenchApp, DeletedScriptUndoEntry, WorkbenchTab};
@@ -40,6 +41,8 @@ impl ClickForgeWorkbenchApp {
         if self.target_picker_state.is_open
             || self.new_script_modal_state.is_open
             || self.custom_block_modal_state.is_open
+            || self.recorder_modal_state.is_open
+            || self.screen_pick_state.is_active()
         {
             return;
         }
@@ -202,17 +205,26 @@ impl ClickForgeWorkbenchApp {
 
     pub(crate) fn disable_all_scripts(&mut self) {
         let custom_blocks_snapshot = self.custom_blocks.clone();
+        let recordings_snapshot = self.recordings.clone();
         for script in &mut self.scripts {
             if !script.is_enabled {
                 continue;
             }
             script.is_enabled = false;
             script.touch_updated_timestamp();
-            if inspect_script_validation_with_custom_blocks(script, &custom_blocks_snapshot)
-                .is_valid()
+            if inspect_script_validation_with_libraries(
+                script,
+                &custom_blocks_snapshot,
+                &recordings_snapshot,
+            )
+            .is_valid()
                 && self
                     .repository
-                    .save_script_with_custom_blocks(script, &custom_blocks_snapshot)
+                    .save_script_with_libraries(
+                        script,
+                        &custom_blocks_snapshot,
+                        &recordings_snapshot,
+                    )
                     .is_ok()
             {
                 self.dirty_script_ids.remove(&script.id);
@@ -404,6 +416,18 @@ impl ClickForgeWorkbenchApp {
                 BlockCanvasAction::ExportToRust => {
                     self.export_active_script_to_rust();
                 }
+                BlockCanvasAction::OpenRecorderModal => {
+                    self.open_recorder_modal();
+                }
+                BlockCanvasAction::StartPositionPick(block_id) => {
+                    self.screen_pick_state.begin_pick(block_id);
+                }
+                BlockCanvasAction::UnpackRecording {
+                    block_id,
+                    recording_id,
+                } => {
+                    self.unpack_recording_block_in_place(block_id, &recording_id);
+                }
                 BlockCanvasAction::EditCustomBlock(custom_block_id) => {
                     self.open_custom_block_modal_for_edit(&custom_block_id);
                 }
@@ -445,9 +469,10 @@ impl ClickForgeWorkbenchApp {
                 }
                 RustEditorAction::CompileActiveScript => {
                     let script_snapshot = self.scripts[active_index].clone();
-                    let validation_report = inspect_script_validation_with_custom_blocks(
+                    let validation_report = inspect_script_validation_with_libraries(
                         &script_snapshot,
                         &self.custom_blocks,
+                        &self.recordings,
                     );
                     if !validation_report.is_valid() {
                         self.show_toast(
@@ -475,10 +500,11 @@ impl ClickForgeWorkbenchApp {
         self.scripts[active_index].touch_updated_timestamp();
         let script_snapshot = self.scripts[active_index].clone();
 
-        match self
-            .repository
-            .save_script_with_custom_blocks(&script_snapshot, &self.custom_blocks)
-        {
+        match self.repository.save_script_with_libraries(
+            &script_snapshot,
+            &self.custom_blocks,
+            &self.recordings,
+        ) {
             Ok(_) => {
                 self.dirty_script_ids.remove(&script_snapshot.id);
                 let _ = self
@@ -503,7 +529,7 @@ impl ClickForgeWorkbenchApp {
 
         if self
             .repository
-            .save_script_with_custom_blocks(&restored_script, &self.custom_blocks)
+            .save_script_with_libraries(&restored_script, &self.custom_blocks, &self.recordings)
             .is_ok()
         {
             let _ = self
@@ -524,9 +550,10 @@ impl ClickForgeWorkbenchApp {
         let Some(active_index) = self.active_script_index() else {
             return;
         };
-        let generated_rust = generate_rust_source_with_custom_blocks(
+        let generated_rust = generate_rust_source_with_libraries(
             &self.scripts[active_index],
             &self.custom_blocks,
+            &self.recordings,
         );
         self.scripts[active_index].rust_source = generated_rust;
         self.scripts[active_index].mode = ScriptMode::AdvancedRust;
@@ -543,9 +570,10 @@ impl ClickForgeWorkbenchApp {
             return;
         };
         if is_enabled {
-            let validation_report = inspect_script_validation_with_custom_blocks(
+            let validation_report = inspect_script_validation_with_libraries(
                 &self.scripts[script_index],
                 &self.custom_blocks,
+                &self.recordings,
             );
             if !validation_report.is_valid() {
                 let first_reason = validation_report
@@ -564,7 +592,7 @@ impl ClickForgeWorkbenchApp {
 
         if self
             .repository
-            .save_script_with_custom_blocks(&updated_script, &self.custom_blocks)
+            .save_script_with_libraries(&updated_script, &self.custom_blocks, &self.recordings)
             .is_ok()
         {
             self.dirty_script_ids.remove(&updated_script.id);
@@ -617,14 +645,17 @@ impl ClickForgeWorkbenchApp {
 
         let new_script_id = new_script.id.clone();
         let new_script_name = new_script.name.clone();
-        let can_persist_now =
-            inspect_script_validation_with_custom_blocks(&new_script, &self.custom_blocks)
-                .is_valid();
+        let can_persist_now = inspect_script_validation_with_libraries(
+            &new_script,
+            &self.custom_blocks,
+            &self.recordings,
+        )
+        .is_valid();
 
         if can_persist_now
             && self
                 .repository
-                .save_script_with_custom_blocks(&new_script, &self.custom_blocks)
+                .save_script_with_libraries(&new_script, &self.custom_blocks, &self.recordings)
                 .is_ok()
         {
             let _ = self
@@ -645,9 +676,10 @@ impl ClickForgeWorkbenchApp {
     fn sync_target_change_for_active_script(&mut self, active_index: usize, toast_message: String) {
         let script_id = self.scripts[active_index].id.clone();
         if self.active_tab == WorkbenchTab::Active
-            && inspect_script_validation_with_custom_blocks(
+            && inspect_script_validation_with_libraries(
                 &self.scripts[active_index],
                 &self.custom_blocks,
+                &self.recordings,
             )
             .is_valid()
         {
@@ -655,7 +687,7 @@ impl ClickForgeWorkbenchApp {
             let updated_script = self.scripts[active_index].clone();
             if self
                 .repository
-                .save_script_with_custom_blocks(&updated_script, &self.custom_blocks)
+                .save_script_with_libraries(&updated_script, &self.custom_blocks, &self.recordings)
                 .is_ok()
             {
                 self.dirty_script_ids.remove(&script_id);
@@ -689,7 +721,7 @@ impl ClickForgeWorkbenchApp {
 
         if self
             .repository
-            .save_script_with_custom_blocks(&duplicated_script, &self.custom_blocks)
+            .save_script_with_libraries(&duplicated_script, &self.custom_blocks, &self.recordings)
             .is_ok()
         {
             let _ = self

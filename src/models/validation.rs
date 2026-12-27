@@ -5,11 +5,13 @@ use thiserror::Error;
 use crate::models::blocks::{
     BlockId, ConditionExpr, MAX_TRIGGER_AND_INPUTS, StatementBlock, StatementKind,
 };
-use crate::models::custom_blocks::{
-    CustomBlockDefinition, MAX_CUSTOM_BLOCK_CALL_DEPTH, lookup_custom_block,
-};
+use crate::models::custom_blocks::CustomBlockDefinition;
+use crate::models::recording::RecordedClip;
 use crate::models::script::{ScriptDocument, ScriptMode};
 use crate::models::target::TargetScope;
+use crate::models::validation_recording::{
+    validate_custom_block_call, validate_play_recording_block, validate_position_statement,
+};
 
 /// Maximum script name length in Unicode scalar values.
 pub const MAX_SCRIPT_NAME_CHARS: usize = 120;
@@ -63,6 +65,10 @@ pub enum ValidationIssueCode {
     MissingCustomBlock,
     CyclicCustomBlock,
     KillSwitchCollision,
+    InvalidScreenPosition,
+    MissingRecording,
+    InvalidRecording,
+    InvalidPlaybackSpeed,
 }
 
 /// Single actionable validation finding attached optionally to a specific visual block.
@@ -98,7 +104,7 @@ impl ValidationReport {
             .collect()
     }
 
-    fn push_issue(
+    pub(crate) fn push_issue(
         &mut self,
         code: ValidationIssueCode,
         block_id: Option<BlockId>,
@@ -125,13 +131,22 @@ pub enum ValidationError {
 
 /// Inspects a script and returns every safety, key-collision, timing, and target issue found.
 pub fn inspect_script_validation(script: &ScriptDocument) -> ValidationReport {
-    inspect_script_validation_with_custom_blocks(script, &[])
+    inspect_script_validation_with_libraries(script, &[], &[])
 }
 
 /// Inspects a script while resolving custom tile references transitively against `custom_blocks`.
 pub fn inspect_script_validation_with_custom_blocks(
     script: &ScriptDocument,
     custom_blocks: &[CustomBlockDefinition],
+) -> ValidationReport {
+    inspect_script_validation_with_libraries(script, custom_blocks, &[])
+}
+
+/// Inspects a script against both custom tiles and saved 1:1 input recordings.
+pub fn inspect_script_validation_with_libraries(
+    script: &ScriptDocument,
+    custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
 ) -> ValidationReport {
     let mut report = ValidationReport::default();
 
@@ -140,7 +155,9 @@ pub fn inspect_script_validation_with_custom_blocks(
     validate_kill_switch_and_key_bindings(script, &mut report);
 
     match script.mode {
-        ScriptMode::VisualBlocks => validate_visual_program(script, custom_blocks, &mut report),
+        ScriptMode::VisualBlocks => {
+            validate_visual_program(script, custom_blocks, recordings, &mut report);
+        }
         ScriptMode::AdvancedRust => validate_rust_source(&script.rust_source, &mut report),
     }
 
@@ -151,7 +168,7 @@ pub fn inspect_script_validation_with_custom_blocks(
 pub fn validate_script_for_persistence_and_execution(
     script: &ScriptDocument,
 ) -> Result<(), ValidationError> {
-    validate_script_with_custom_blocks(script, &[])
+    validate_script_with_libraries(script, &[], &[])
 }
 
 /// Enforces the mandatory validation gate with transitive custom tile resolution.
@@ -159,7 +176,16 @@ pub fn validate_script_with_custom_blocks(
     script: &ScriptDocument,
     custom_blocks: &[CustomBlockDefinition],
 ) -> Result<(), ValidationError> {
-    let report = inspect_script_validation_with_custom_blocks(script, custom_blocks);
+    validate_script_with_libraries(script, custom_blocks, &[])
+}
+
+/// Enforces the mandatory validation gate with custom tiles and recorded clips.
+pub fn validate_script_with_libraries(
+    script: &ScriptDocument,
+    custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
+) -> Result<(), ValidationError> {
+    let report = inspect_script_validation_with_libraries(script, custom_blocks, recordings);
     if report.is_valid() {
         return Ok(());
     }
@@ -316,6 +342,7 @@ fn validate_rust_source(rust_source: &str, report: &mut ValidationReport) {
 fn validate_visual_program(
     script: &ScriptDocument,
     custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
     report: &mut ValidationReport,
 ) {
     let additional_input_count = script.visual_program.trigger.additional_held_inputs().len();
@@ -351,15 +378,21 @@ fn validate_visual_program(
     validate_statement_slice_with_options(
         &script.visual_program.statements,
         None,
-        Some((script.kill_switch_key, custom_blocks)),
+        Some((script.kill_switch_key, Some(custom_blocks), recordings)),
         report,
     );
 }
 
-fn validate_statement_slice_with_options(
+pub(crate) type ValidationLibraryContext<'lib> = (
+    Option<KeyCode>,
+    Option<&'lib [CustomBlockDefinition]>,
+    &'lib [RecordedClip],
+);
+
+pub(crate) fn validate_statement_slice_with_options(
     statements: &[StatementBlock],
     override_block_id: Option<BlockId>,
-    custom_context: Option<(Option<KeyCode>, &[CustomBlockDefinition])>,
+    custom_context: Option<ValidationLibraryContext<'_>>,
     report: &mut ValidationReport,
 ) {
     for block in statements {
@@ -370,7 +403,7 @@ fn validate_statement_slice_with_options(
 fn validate_single_statement(
     block: &StatementBlock,
     override_block_id: Option<BlockId>,
-    custom_context: Option<(Option<KeyCode>, &[CustomBlockDefinition])>,
+    custom_context: Option<ValidationLibraryContext<'_>>,
     report: &mut ValidationReport,
 ) {
     let block_id = override_block_id.or(Some(block.id));
@@ -518,17 +551,53 @@ fn validate_single_statement(
             variable_name,
             delta_value,
         } => validate_variable_mutation(variable_name, *delta_value, block_id, report),
+        StatementKind::MouseMoveTo { x_px, y_px } => {
+            validate_position_statement(*x_px, *y_px, None, block_id, report);
+        }
+        StatementKind::MouseClickAt {
+            x_px,
+            y_px,
+            hold_duration_ms,
+            ..
+        }
+        | StatementKind::HoldInputAndClickAt {
+            x_px,
+            y_px,
+            hold_duration_ms,
+            ..
+        } => {
+            validate_position_statement(*x_px, *y_px, Some(*hold_duration_ms), block_id, report);
+        }
+        StatementKind::PlayRecording {
+            recording_id,
+            cached_name,
+            speed_multiplier,
+            ..
+        } => {
+            if let Some((kill_switch_key, _, recordings)) = custom_context {
+                validate_play_recording_block(
+                    recording_id,
+                    cached_name,
+                    *speed_multiplier,
+                    block_id,
+                    kill_switch_key,
+                    recordings,
+                    report,
+                );
+            }
+        }
         StatementKind::RunCustomBlock {
             custom_block_id,
             cached_name,
         } => {
-            if let Some((kill_switch_key, custom_blocks)) = custom_context {
+            if let Some((kill_switch_key, Some(custom_blocks), recordings)) = custom_context {
                 validate_custom_block_call(
                     custom_block_id,
                     cached_name,
                     block_id,
                     kill_switch_key,
                     custom_blocks,
+                    recordings,
                     report,
                 );
             }
@@ -543,138 +612,6 @@ fn validate_single_statement(
         | StatementKind::MouseScroll { .. }
         | StatementKind::KeyDown { .. }
         | StatementKind::KeyUp { .. } => {}
-    }
-}
-
-fn validate_custom_block_call(
-    custom_block_id: &str,
-    cached_name: &str,
-    calling_block_id: Option<BlockId>,
-    kill_switch_key: Option<KeyCode>,
-    custom_blocks: &[CustomBlockDefinition],
-    report: &mut ValidationReport,
-) {
-    let Some(root_definition) = lookup_custom_block(custom_blocks, custom_block_id) else {
-        let display_label = if cached_name.trim().is_empty() {
-            custom_block_id
-        } else {
-            cached_name
-        };
-        report.push_issue(
-            ValidationIssueCode::MissingCustomBlock,
-            calling_block_id,
-            format!("Custom tile '{display_label}' ({custom_block_id}) was not found."),
-        );
-        return;
-    };
-
-    let mut active_call_stack: Vec<&str> = Vec::with_capacity(MAX_CUSTOM_BLOCK_CALL_DEPTH);
-    let mut checked_tile_ids: Vec<&str> = Vec::new();
-    active_call_stack.push(root_definition.id.as_str());
-    validate_resolved_custom_block_tree(
-        root_definition,
-        calling_block_id,
-        kill_switch_key,
-        custom_blocks,
-        &mut active_call_stack,
-        &mut checked_tile_ids,
-        report,
-    );
-}
-
-fn validate_resolved_custom_block_tree<'library>(
-    definition: &'library CustomBlockDefinition,
-    calling_block_id: Option<BlockId>,
-    kill_switch_key: Option<KeyCode>,
-    custom_blocks: &'library [CustomBlockDefinition],
-    active_call_stack: &mut Vec<&'library str>,
-    checked_tile_ids: &mut Vec<&'library str>,
-    report: &mut ValidationReport,
-) {
-    if !checked_tile_ids.contains(&definition.id.as_str()) {
-        checked_tile_ids.push(definition.id.as_str());
-        validate_custom_tile_safety(definition, calling_block_id, kill_switch_key, report);
-    }
-
-    for nested_id in definition.referenced_custom_block_ids() {
-        if active_call_stack.contains(&nested_id.as_str()) {
-            report.push_issue(
-                ValidationIssueCode::CyclicCustomBlock,
-                calling_block_id,
-                format!(
-                    "Custom tile '{}' contains cyclic recursion involving '{nested_id}'.",
-                    definition.name
-                ),
-            );
-            continue;
-        }
-        if active_call_stack.len() >= MAX_CUSTOM_BLOCK_CALL_DEPTH {
-            report.push_issue(
-                ValidationIssueCode::CyclicCustomBlock,
-                calling_block_id,
-                format!(
-                    "Custom tile '{}' exceeds maximum nesting depth of {MAX_CUSTOM_BLOCK_CALL_DEPTH}.",
-                    definition.name
-                ),
-            );
-            continue;
-        }
-        let Some(nested_definition) = lookup_custom_block(custom_blocks, &nested_id) else {
-            report.push_issue(
-                ValidationIssueCode::MissingCustomBlock,
-                calling_block_id,
-                format!(
-                    "Custom tile '{}' references missing custom tile '{nested_id}'.",
-                    definition.name
-                ),
-            );
-            continue;
-        };
-        active_call_stack.push(nested_definition.id.as_str());
-        validate_resolved_custom_block_tree(
-            nested_definition,
-            calling_block_id,
-            kill_switch_key,
-            custom_blocks,
-            active_call_stack,
-            checked_tile_ids,
-            report,
-        );
-        active_call_stack.pop();
-    }
-}
-
-fn validate_custom_tile_safety(
-    definition: &CustomBlockDefinition,
-    calling_block_id: Option<BlockId>,
-    kill_switch_key: Option<KeyCode>,
-    report: &mut ValidationReport,
-) {
-    validate_statement_slice_with_options(&definition.statements, calling_block_id, None, report);
-    let Some(kill_key) = kill_switch_key else {
-        return;
-    };
-    if definition.collect_emitted_keys().contains(&kill_key) {
-        report.push_issue(
-            ValidationIssueCode::KillSwitchCollision,
-            calling_block_id,
-            format!(
-                "Hard Kill-Switch key ({}) collides with a key emitted inside custom tile '{}'.",
-                kill_key.display_label(),
-                definition.name
-            ),
-        );
-    }
-    if definition.collect_condition_keys().contains(&kill_key) {
-        report.push_issue(
-            ValidationIssueCode::KillSwitchCollision,
-            calling_block_id,
-            format!(
-                "Hard Kill-Switch key ({}) collides with an input checked inside custom tile '{}'.",
-                kill_key.display_label(),
-                definition.name
-            ),
-        );
     }
 }
 

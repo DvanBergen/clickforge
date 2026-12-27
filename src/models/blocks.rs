@@ -337,6 +337,23 @@ pub enum StatementKind {
         delta_x_px: i32,
         delta_y_px: i32,
     },
+    MouseMoveTo {
+        x_px: i32,
+        y_px: i32,
+    },
+    MouseClickAt {
+        mouse_button: MouseButton,
+        x_px: i32,
+        y_px: i32,
+        hold_duration_ms: u64,
+    },
+    HoldInputAndClickAt {
+        hold_input: InputTrigger,
+        mouse_button: MouseButton,
+        x_px: i32,
+        y_px: i32,
+        hold_duration_ms: u64,
+    },
     MouseScroll {
         vertical_steps: i32,
     },
@@ -354,6 +371,13 @@ pub enum StatementKind {
         text: String,
         keystroke_delay_ms: u64,
         jitter_ms: u64,
+    },
+    PlayRecording {
+        recording_id: String,
+        cached_name: String,
+        speed_multiplier: f64,
+        event_count: u32,
+        duration_ms: u64,
     },
     WaitFixed {
         delay_ms: u64,
@@ -399,11 +423,15 @@ impl StatementKind {
             | Self::MouseUp { .. }
             | Self::MouseHoldWhilePressed { .. }
             | Self::MouseMoveRelative { .. }
+            | Self::MouseMoveTo { .. }
+            | Self::MouseClickAt { .. }
+            | Self::HoldInputAndClickAt { .. }
             | Self::MouseScroll { .. }
             | Self::KeyTap { .. }
             | Self::KeyDown { .. }
             | Self::KeyUp { .. }
-            | Self::TypeText { .. } => BlockCategory::Action,
+            | Self::TypeText { .. }
+            | Self::PlayRecording { .. } => BlockCategory::Action,
             Self::WaitFixed { .. }
             | Self::WaitRandomUniform { .. }
             | Self::WaitRandomGaussian { .. } => BlockCategory::Timing,
@@ -427,11 +455,15 @@ impl StatementKind {
             Self::MouseUp { .. } => "Mouse Up",
             Self::MouseHoldWhilePressed { .. } => "Mouse Hold / Drag",
             Self::MouseMoveRelative { .. } => "Mouse Move",
+            Self::MouseMoveTo { .. } => "Move Mouse To",
+            Self::MouseClickAt { .. } => "Click Position",
+            Self::HoldInputAndClickAt { .. } => "Hold & Click Pos",
             Self::MouseScroll { .. } => "Mouse Scroll",
             Self::KeyTap { .. } => "Key Tap",
             Self::KeyDown { .. } => "Key Down",
             Self::KeyUp { .. } => "Key Up",
             Self::TypeText { .. } => "Type Text",
+            Self::PlayRecording { .. } => "Play Recording",
             Self::WaitFixed { .. } => "Wait Fixed",
             Self::WaitRandomUniform { .. } => "Wait Uniform",
             Self::WaitRandomGaussian { .. } => "Wait Gaussian",
@@ -614,6 +646,13 @@ impl VisualProgram {
     pub fn referenced_custom_block_ids(&self) -> Vec<String> {
         let mut referenced_ids = Vec::new();
         block_tree::collect_custom_block_ids_in_slice(&self.statements, &mut referenced_ids);
+        referenced_ids
+    }
+
+    /// Collects every distinct recording clip identifier referenced directly by this program.
+    pub fn referenced_recording_ids(&self) -> Vec<String> {
+        let mut referenced_ids = Vec::new();
+        block_tree::collect_recording_ids_in_slice(&self.statements, &mut referenced_ids);
         referenced_ids
     }
 

@@ -16,8 +16,8 @@ use crate::engine::rust_script_runner::{
 };
 use crate::models::{
     ActiveWindowSnapshot, BlockId, CompileResultSnapshot, CustomBlockDefinition, InputSink,
-    PhysicalInputReader, ScriptDocument, ScriptExecutionPhase, ScriptMode, ScriptRuntimeStatus,
-    TrayRuntimeState,
+    PhysicalInputReader, RecordedClip, ScriptDocument, ScriptExecutionPhase, ScriptMode,
+    ScriptRuntimeStatus, TrayRuntimeState,
 };
 
 pub(crate) enum WorkerEvent {
@@ -162,6 +162,7 @@ impl ScriptWorkerSupervisor {
         script: &ScriptDocument,
         revision_hash: u64,
         custom_blocks: Arc<Vec<CustomBlockDefinition>>,
+        recordings: Arc<Vec<RecordedClip>>,
         input_sink: Arc<dyn InputSink>,
         physical_input: Arc<dyn PhysicalInputReader>,
     ) {
@@ -178,6 +179,7 @@ impl ScriptWorkerSupervisor {
                 VisualExecutionRequest {
                     program: &visual_program,
                     custom_blocks: custom_blocks.as_slice(),
+                    recordings: recordings.as_slice(),
                     input_sink,
                     physical_input,
                     abort_flag: &worker_abort,
@@ -434,9 +436,21 @@ pub(crate) fn compute_custom_blocks_hash(custom_blocks: &[CustomBlockDefinition]
     hasher.finish()
 }
 
+pub(crate) fn compute_recordings_hash(recordings: &[RecordedClip]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    recordings.len().hash(&mut hasher);
+    for clip in recordings {
+        clip.id.hash(&mut hasher);
+        clip.updated_at_epoch_ms.hash(&mut hasher);
+        clip.events.len().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 pub(crate) fn compute_script_revision_hash(
     script: &ScriptDocument,
     custom_blocks_hash: u64,
+    recordings_hash: u64,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     script.mode.hash(&mut hasher);
@@ -451,6 +465,11 @@ pub(crate) fn compute_script_revision_hash(
             .is_empty()
     {
         custom_blocks_hash.hash(&mut hasher);
+    }
+    if script.mode == ScriptMode::VisualBlocks
+        && !script.visual_program.referenced_recording_ids().is_empty()
+    {
+        recordings_hash.hash(&mut hasher);
     }
     hasher.finish()
 }

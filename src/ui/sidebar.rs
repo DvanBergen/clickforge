@@ -9,8 +9,8 @@ use egui::{
 };
 
 use crate::models::{
-    CoordinatorSnapshot, CustomBlockDefinition, ScriptDocument, ScriptExecutionPhase, TargetScope,
-    inspect_script_validation_with_custom_blocks,
+    CoordinatorSnapshot, CustomBlockDefinition, RecordedClip, ScriptDocument, ScriptExecutionPhase,
+    TargetScope, inspect_script_validation_with_libraries,
 };
 use crate::storage::AppSettings;
 use crate::ui::app::WorkbenchTab;
@@ -100,6 +100,7 @@ pub struct SidebarViewModel<'frame> {
     pub active_tab: WorkbenchTab,
     pub scripts: &'frame [ScriptDocument],
     pub custom_blocks: &'frame [CustomBlockDefinition],
+    pub recordings: &'frame [RecordedClip],
     pub selected_script_id: Option<&'frame str>,
     pub dirty_script_ids: &'frame HashSet<String>,
     pub snapshot: &'frame CoordinatorSnapshot,
@@ -534,8 +535,11 @@ fn render_script_row(
 ) {
     let is_selected = view_model.selected_script_id == Some(script.id.as_str());
     let is_dirty = view_model.dirty_script_ids.contains(&script.id);
-    let validation_report =
-        inspect_script_validation_with_custom_blocks(script, view_model.custom_blocks);
+    let validation_report = inspect_script_validation_with_libraries(
+        script,
+        view_model.custom_blocks,
+        view_model.recordings,
+    );
     let is_valid = validation_report.is_valid();
     let runtime_status = view_model.snapshot.status_for_script(&script.id);
     let runtime_phase = runtime_status

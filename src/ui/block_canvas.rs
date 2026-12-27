@@ -7,8 +7,8 @@ use egui::{
 };
 
 use crate::models::{
-    BlockCategory, BlockId, BlockSlotTarget, CustomBlockDefinition, ScriptDocument, StatementBlock,
-    StatementKind, ValidationReport, lookup_custom_block,
+    BlockCategory, BlockId, BlockSlotTarget, CustomBlockDefinition, RecordedClip, ScriptDocument,
+    StatementBlock, StatementKind, ValidationReport, lookup_custom_block,
 };
 use crate::ui::block_node_renderer::{
     BlockRenderContext, BlockRenderMutation, FULL_BLOCK_GEOMETRY, build_leaf_block_shapes,
@@ -46,6 +46,12 @@ const MAX_GHOST_SUMMARY_CHARS: usize = 36;
 pub enum BlockCanvasAction {
     MarkDirty,
     ExportToRust,
+    OpenRecorderModal,
+    StartPositionPick(BlockId),
+    UnpackRecording {
+        block_id: BlockId,
+        recording_id: String,
+    },
     EditCustomBlock(String),
     UnpackCustomBlock {
         tile_name: String,
@@ -58,12 +64,14 @@ pub enum BlockCanvasAction {
 }
 
 /// Renders the Scratch-style visual block workspace, trigger hat, and drag-and-drop canvas.
+#[allow(clippy::too_many_arguments)]
 pub fn render_block_canvas(
     ui: &mut Ui,
     script: &mut ScriptDocument,
     active_block_id: Option<BlockId>,
     validation_report: &ValidationReport,
     custom_blocks: &[CustomBlockDefinition],
+    recordings: &[RecordedClip],
     drag_state: &mut BlockDragState,
     emitted_actions: &mut Vec<BlockCanvasAction>,
 ) {
@@ -103,6 +111,7 @@ pub fn render_block_canvas(
                         active_block_id,
                         validation_report,
                         custom_blocks,
+                        recordings,
                         pointer_pos,
                     };
                     render_statement_stack(
@@ -256,6 +265,24 @@ fn render_canvas_toolbar(
                         save_tile_response
                             .on_disabled_hover_text("Add at least one block before saving as a tile");
                     }
+
+                    let record_button = Button::new(rich_semibold(
+                        "● Record",
+                        FONT_SIZE_SMALL_PX,
+                        STATUS_DANGER_INK,
+                    ))
+                    .fill(STATUS_DANGER_TINT)
+                    .stroke(Stroke::new(1.0, STATUS_DANGER_SOLID))
+                    .corner_radius(CornerRadius::same(CORNER_RADIUS_SM_PX));
+                    if ui
+                        .add(record_button)
+                        .on_hover_text(
+                            "Record real mouse and keyboard input 1:1 (or convert directly into editable blocks)",
+                        )
+                        .clicked()
+                    {
+                        emitted_actions.push(BlockCanvasAction::OpenRecorderModal);
+                    }
                 });
             });
         });
@@ -312,6 +339,18 @@ fn apply_render_mutations(
             }
             BlockRenderMutation::EditCustomBlock(custom_block_id) => {
                 emitted_actions.push(BlockCanvasAction::EditCustomBlock(custom_block_id));
+            }
+            BlockRenderMutation::StartPositionPick(block_id) => {
+                emitted_actions.push(BlockCanvasAction::StartPositionPick(block_id));
+            }
+            BlockRenderMutation::UnpackRecording {
+                block_id,
+                recording_id,
+            } => {
+                emitted_actions.push(BlockCanvasAction::UnpackRecording {
+                    block_id,
+                    recording_id,
+                });
             }
             BlockRenderMutation::UnpackCustomBlock {
                 block_id,

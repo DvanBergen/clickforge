@@ -7,8 +7,8 @@ use egui::{
 };
 
 use crate::models::{
-    BlockCategory, BlockId, BlockSlotTarget, CustomBlockDefinition, StatementBlock, StatementKind,
-    ValidationReport, lookup_custom_block,
+    BlockCategory, BlockId, BlockSlotTarget, CustomBlockDefinition, RecordedClip, StatementBlock,
+    StatementKind, ValidationReport, lookup_custom_block,
 };
 use crate::ui::block_field_editors::{render_container_block_sentence, render_leaf_block_sentence};
 use crate::ui::block_palette::{BlockDragPayload, BlockDragState};
@@ -62,6 +62,11 @@ pub enum BlockRenderMutation {
         block_id: BlockId,
         custom_block_id: String,
     },
+    StartPositionPick(BlockId),
+    UnpackRecording {
+        block_id: BlockId,
+        recording_id: String,
+    },
 }
 
 /// Shared read-only context passed down during recursive block rendering.
@@ -69,6 +74,7 @@ pub struct BlockRenderContext<'frame> {
     pub active_block_id: Option<BlockId>,
     pub validation_report: &'frame ValidationReport,
     pub custom_blocks: &'frame [CustomBlockDefinition],
+    pub recordings: &'frame [RecordedClip],
     pub pointer_pos: Option<Pos2>,
 }
 
@@ -288,6 +294,7 @@ fn render_statement_node(
                                     &mut block.kind,
                                     visual_colors,
                                     render_context.custom_blocks,
+                                    render_context.recordings,
                                     true,
                                 );
                                 if leaf_outcome.did_edit {
@@ -299,6 +306,19 @@ fn render_statement_node(
                                     mutations.push(BlockRenderMutation::EditCustomBlock(
                                         edit_custom_block_id,
                                     ));
+                                }
+                                if let Some(pick_block_id) = leaf_outcome.pick_position_block_id {
+                                    mutations.push(BlockRenderMutation::StartPositionPick(
+                                        pick_block_id,
+                                    ));
+                                }
+                                if let Some((rec_block_id, recording_id)) =
+                                    leaf_outcome.unpack_recording
+                                {
+                                    mutations.push(BlockRenderMutation::UnpackRecording {
+                                        block_id: rec_block_id,
+                                        recording_id,
+                                    });
                                 }
                             }
                         });
@@ -690,6 +710,32 @@ fn summarize_statement_for_ghost(statement_kind: &StatementKind) -> String {
             delta_x_px,
             delta_y_px,
         } => format!("X {delta_x_px}, Y {delta_y_px} px"),
+        StatementKind::MouseMoveTo { x_px, y_px } => format!("→ ({x_px}, {y_px})"),
+        StatementKind::MouseClickAt {
+            mouse_button,
+            x_px,
+            y_px,
+            hold_duration_ms,
+        } => format!(
+            "{} at ({x_px}, {y_px}) · {hold_duration_ms} ms",
+            mouse_button.short_label()
+        ),
+        StatementKind::HoldInputAndClickAt {
+            hold_input,
+            mouse_button,
+            x_px,
+            y_px,
+            ..
+        } => format!(
+            "{} + {} at ({x_px}, {y_px})",
+            hold_input.display_label(),
+            mouse_button.short_label()
+        ),
+        StatementKind::PlayRecording {
+            cached_name,
+            speed_multiplier,
+            ..
+        } => format!("{cached_name} · {speed_multiplier:.2}×"),
         StatementKind::MouseScroll { vertical_steps } => format!("{vertical_steps} steps"),
         StatementKind::KeyTap {
             key_code,
